@@ -42,7 +42,7 @@ struct Args {
 #[tokio::main]
 async fn main() -> Result<()> {
     // 1. Immediate Output: App Header
-    println!("Universal AI Subtitle Translator v3.2");
+    println!("Universal AI Subtitle Translator v3.3");
     println!("--------------------------------------");
 
     // 2. Parse CLI Arguments
@@ -61,17 +61,20 @@ async fn main() -> Result<()> {
 
     // Determine Provider
     let nick = args.provider_nick.unwrap_or(config.default_provider_nick.clone());
+    
+    // CHANGED: Search if the chosen 'nick' is contained in the 'nicks' list of any config
     let api_config = config.api_configs.iter()
-        .find(|c| c.nick == nick)
-        .context(format!("Provider nick '{}' not found in settings.", nick))?;
+        .find(|c| c.nicks.contains(&nick))
+        .context(format!("Provider nick '{}' not found in any configuration group in settings.", nick))?;
 
     let api_key = config.api_keys.get(&nick)
-        .context(format!("No API key found for provider '{}'. Check 'uaist_api_keys.json'.", nick))?;
+        .context(format!("No API key found for nick '{}'. Check 'uaist_api_keys.json'.", nick))?;
 
     // Progressive Output
     println!("Input File: {:?}", srt_path.file_name().unwrap_or_default());
     println!("Target:     {}", full_lang_name);
-    println!("Provider:   {} ({})", api_config.nick, api_config.model);
+    // Print the specific nick being used, and the model
+    println!("Provider:   {} ({})", nick, api_config.model);
     println!("--------------------------------------");
 
     // 4. Parse SRT
@@ -100,7 +103,9 @@ async fn main() -> Result<()> {
             api_config,
             api_key,
             glossary_prompt_template, 
-            &full_text
+            &full_text,
+            args.debug,
+            999999 
         ).await.context("Failed to generate glossary from LLM")?;
 
         std::fs::write(&glossary_path, &glossary_response)
@@ -167,29 +172,20 @@ async fn main() -> Result<()> {
             user_text.push_str(&format!("[[{}]] {}\n", block.id, block.text));
         }
 
-        if args.debug {
-            std::fs::create_dir_all("./debug")?;
-            std::fs::write(format!("./debug/batch_{}_prompt.txt", current_idx), &user_text)?;
-        }
-
         let response_text = llm::call_llm(
             api_config, 
             api_key, 
             &system_prompt, 
-            &user_text
+            &user_text,
+            args.debug,   
+            current_idx   
         ).await?;
-
-        if args.debug {
-            std::fs::write(format!("./debug/batch_{}_response.txt", current_idx), &response_text)?;
-        }
 
         let mut parsed_map = srt::parse_response(&response_text);
         
-        // CHECK FOR SOURCE LANG ID [[99999999]]
         if let Some(detected_lang) = parsed_map.remove(&99999999) {
             let clean_lang = detected_lang.trim().to_lowercase();
             let clean_lang = clean_lang.replace('.', "");
-            // CHANGED: Use batch_size for weighting
             *source_lang_votes.entry(clean_lang).or_insert(0) += batch_size;
         }
 
@@ -243,7 +239,6 @@ async fn main() -> Result<()> {
             possible_codes.push(iso.to_639_3().to_string());
         }
 
-        // Explicit mappings
         match lower_name.as_str() {
             "german" | "deu" | "ger" => possible_codes.push("ger".to_string()),
             "french" | "fra" | "fre" => possible_codes.push("fre".to_string()),
@@ -258,7 +253,6 @@ async fn main() -> Result<()> {
             _ => {}
         }
         
-        // Add mapped codes if isolang returned technical code
         let current_codes = possible_codes.clone();
         for code in current_codes {
             match code.as_str() {
@@ -272,11 +266,8 @@ async fn main() -> Result<()> {
             }
         }
 
-        // CHANGED: Logic to handle casing preservation (e.g. .sRt)
-        // 1. Get the original full filename (e.g., "Movie.Ger.sRt")
         let original_filename = srt_path.file_name().unwrap().to_string_lossy().to_string();
         
-        // 2. Separate extension if exists (e.g., base="Movie.Ger", ext=".sRt")
         let (base_name, extension) = if let Some(idx) = original_filename.rfind('.') {
             if idx > 0 {
                 (&original_filename[..idx], &original_filename[idx..])
@@ -290,12 +281,10 @@ async fn main() -> Result<()> {
         let mut new_base = base_name.to_string();
         let mut replaced = false;
 
-        // 3. Try to strip source code from base_name (e.g. "Movie.Ger")
         for code in possible_codes {
             if code.is_empty() { continue; }
-            let suffix = format!(".{}", code); // e.g. ".German"
+            let suffix = format!(".{}", code);
             
-            // Case-insensitive check
             if new_base.to_lowercase().ends_with(&suffix.to_lowercase()) {
                 let new_len = new_base.len() - suffix.len();
                 new_base.truncate(new_len);
@@ -304,22 +293,16 @@ async fn main() -> Result<()> {
             }
         }
 
-        // 4. Construct final: NewBase + .Target + OriginalExt
-        // e.g. "Movie" + ".hun" + ".sRt"
         let final_name = if replaced {
             format!("{}.{}{}", new_base, target_lang_code, extension)
         } else {
-            // Fallback: OriginalBase + .Target + OriginalExt
-            // "Movie.Ger" + ".hun" + ".sRt"
             format!("{}.{}{}", base_name, target_lang_code, extension)
         };
         
         srt_path.with_file_name(final_name)
 
     } else {
-        // Fallback if detection failed
         let original_filename = srt_path.file_name().unwrap().to_string_lossy().to_string();
-        // Insert target code before last dot
          if let Some(idx) = original_filename.rfind('.') {
             let (base, ext) = original_filename.split_at(idx);
             srt_path.with_file_name(format!("{}.{}{}", base, target_lang_code, ext))

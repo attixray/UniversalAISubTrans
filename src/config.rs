@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use anyhow::{Result, Context}; // Added Context
+use anyhow::{Result, Context};
 use std::fs;
 use std::env;
 
@@ -19,8 +19,9 @@ pub struct AppConfig {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ApiConfig {
-    #[serde(rename = "Nick")]
-    pub nick: String,
+    #[serde(rename = "Nicks")]
+    pub nicks: Vec<String>,
+    
     #[serde(rename = "Provider")]
     pub provider: String,
     #[serde(rename = "Endpoint")]
@@ -28,7 +29,6 @@ pub struct ApiConfig {
     #[serde(rename = "Model")]
     pub model: String,
     
-    // CHANGED: Wrapped in Option so old config files don't crash the app immediately
     #[serde(rename = "MakeGlossaryPrompt")]
     pub make_glossary_prompt: Option<String>,
 
@@ -57,9 +57,8 @@ impl AppConfig {
         let content = fs::read_to_string(&path)
             .map_err(|_| anyhow::anyhow!("Could not find 'uaist_settings.json'. Please ensure it is in the same folder as the executable."))?;
         
-        // CHANGED: Better error context for JSON parsing
         let config: AppConfig = serde_json::from_str(&content)
-            .with_context(|| format!("Failed to parse 'uaist_settings.json'. \nTip: Check if all brackets {{}} are closed, commas are correct, and all required fields are present.\nFile: {:?}", path))?;
+            .with_context(|| format!("Failed to parse 'uaist_settings.json'. \nTip: Check if all brackets {{}} are closed, commas are correct, and all required fields are present.\\nFile: {:?}", path))?;
             
         Ok(config)
     }

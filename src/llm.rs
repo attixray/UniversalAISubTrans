@@ -2,47 +2,34 @@ use crate::config::ApiConfig;
 use anyhow::{Result, bail};
 use serde_json::{json, Value};
 use reqwest::Client;
+use std::fs;
 
-pub async fn call_llm(config: &ApiConfig, api_key: &str, system_prompt: &str, user_content: &str) -> Result<String> {
+// CHANGED: Added `debug` and `batch_idx` parameters to handle saving inside the function
+pub async fn call_llm(
+    config: &ApiConfig, 
+    api_key: &str, 
+    system_prompt: &str, 
+    user_content: &str,
+    debug: bool,
+    batch_idx: usize
+) -> Result<String> {
     let client = Client::new();
 
-    match config.provider.as_str() {
+    // Prepare the full prompt text based on provider style
+    let (request_body, full_debug_text) = match config.provider.as_str() {
         "Gemini" => {
-            // Gemini Format
-            // URL?key=API_KEY
             let url = format!("{}?key={}", config.endpoint, api_key);
-            
-            // Construct combined prompt (Gemini often prefers System Instructions separately or just merged)
-            // Using 2.5 flash, we can put system instruction in context or just prepend.
-            // For simplicity and compatibility: Prepend system prompt to user part.
             let full_text = format!("{}\n\n{}", system_prompt, user_content);
-
+            
             let body = json!({
                 "contents": [{
                     "parts": [{ "text": full_text }]
                 }]
             });
-
-            let resp = client.post(&url)
-                .json(&body)
-                .send()
-                .await?;
-
-            if !resp.status().is_success() {
-                let err_text = resp.text().await?;
-                bail!("Gemini API Error: {}", err_text);
-            }
-
-            let json: Value = resp.json().await?;
-            // Extract text: candidates[0].content.parts[0].text
-            let text = json["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Invalid Gemini response structure"))?;
             
-            Ok(text.to_string())
+            (body, full_text)
         },
         "Groq" | "OpenAI" => {
-            // Standard Chat Completion
             let body = json!({
                 "model": config.model,
                 "messages": [
@@ -50,25 +37,62 @@ pub async fn call_llm(config: &ApiConfig, api_key: &str, system_prompt: &str, us
                     { "role": "user", "content": user_content }
                 ]
             });
-
-            let resp = client.post(&config.endpoint)
-                .header("Authorization", format!("Bearer {}", api_key))
-                .json(&body)
-                .send()
-                .await?;
-
-            if !resp.status().is_success() {
-                let err_text = resp.text().await?;
-                bail!("API Error: {}", err_text);
-            }
-
-            let json: Value = resp.json().await?;
-            let text = json["choices"][0]["message"]["content"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Invalid API response structure"))?;
             
-            Ok(text.to_string())
+            let debug_text = format!("--- SYSTEM PROMPT ---\n{}\n\n--- USER PROMPT ---\n{}", system_prompt, user_content);
+            (body, debug_text)
         },
         _ => bail!("Unknown provider: {}", config.provider),
+    };
+
+    // 1. SAVE DEBUG PROMPT (Pre-flight)
+    if debug {
+        fs::create_dir_all("./debug")?;
+        fs::write(format!("./debug/batch_{}_prompt.txt", batch_idx), &full_debug_text)?;
     }
+
+    // 2. SEND REQUEST
+    let resp = match config.provider.as_str() {
+        "Gemini" => {
+             let url = format!("{}?key={}", config.endpoint, api_key);
+             client.post(&url).json(&request_body).send().await?
+        },
+        _ => {
+             client.post(&config.endpoint)
+                .header("Authorization", format!("Bearer {}", api_key))
+                .json(&request_body)
+                .send()
+                .await?
+        }
+    };
+
+    if !resp.status().is_success() {
+        let err_text = resp.text().await?;
+        bail!("API Error: {}", err_text);
+    }
+
+    let json: Value = resp.json().await?;
+
+    // 3. EXTRACT RESPONSE
+    let response_text = match config.provider.as_str() {
+        "Gemini" => {
+            json["candidates"][0]["content"]["parts"][0]["text"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid Gemini response structure"))?
+                .to_string()
+        },
+        "Groq" | "OpenAI" => {
+            json["choices"][0]["message"]["content"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid API response structure"))?
+                .to_string()
+        },
+        _ => bail!("Unknown provider logic for extraction"),
+    };
+
+    // 4. SAVE DEBUG RESPONSE (Post-flight)
+    if debug {
+        fs::write(format!("./debug/batch_{}_response.txt", batch_idx), &response_text)?;
+    }
+    
+    Ok(response_text)
 }

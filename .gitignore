@@ -5,7 +5,7 @@
 **/*.pdb
 
 # User-specific files
-uaist_api_keys.json
+#uaist_api_keys.toml
 
 # VSCode
 .vscode/

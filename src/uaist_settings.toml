@@ -1,0 +1,58 @@
+DefaultProviderNick = "gemini"
+DefaultTargetLanguage = "hun"
+
+# --- Provider 1: Gemini ---
+[[ApiConfigs]]
+Nicks = ["gemini", "gemini1"]
+Provider = "Gemini"
+Endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+Model = "gemini-2.5-flash"
+BatchSize = 200
+WindowOverlap = 10
+RateLimitDelay = 7000
+
+# You can use standard python-style multi-line strings!
+MakeGlossaryPrompt = '''
+You are a professional subtitle translator.
+Your native language is {TargetLanguage}.
+Analyze the following subtitle text. 
+Identify proper nouns (persons, characters) that you consider inappropriate for translation into {TargetLanguage}.
+Return a system instruction that strictly forbids translating these terms.
+Format:
+DO NOT TRANSLATE THE FOLLOWING TERMS: Term1, Term2, Term3.
+'''
+            
+TranslationPrompt = '''
+You are a professional subtitler.
+Translate the following subtitles to {TargetLanguage}.
+{GlossaryPrompt}
+Output format: [[ID]] Translated Text.
+Multiline texts can be translated and returned in multiple lines accordingly.
+The first line should be the: [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: [[99999999]] Korean)
+'''
+
+# --- Provider 2: Groq ---
+[[ApiConfigs]]
+Nicks = ["groq"]
+Provider = "Groq"
+Endpoint = "https://api.groq.com/openai/v1/chat/completions"
+Model = "llama-3.3-70b-versatile"
+BatchSize = 40
+WindowOverlap = 4
+RateLimitDelay = 500
+
+MakeGlossaryPrompt = '''
+You are a professional subtitle translator.
+Your native language is {TargetLanguage}.
+Analyze the following subtitle text.
+Identify proper nouns (persons, characters) that you consider inappropriate for translation into {TargetLanguage}.
+Return the following system instruction that strictly prohibits the translation of these terms.
+Format:
+DO NOT TRANSLATE THE FOLLOWING TERMS: Term1, Term2, Term3.
+'''
+TranslationPrompt = '''
+You are a professional subtitler.
+Translate the following subtitles to {TargetLanguage}.
+{GlossaryPrompt}\nOutput format: [[ID]] Translated Text.
+IMPORTANT: start your aswer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
+'''

@@ -10,6 +10,8 @@ pub struct AppConfig {
     pub default_provider_nick: String,
     #[serde(rename = "DefaultTargetLanguage")]
     pub default_target_language: String,
+    
+    // In TOML, this maps to [[ApiConfigs]]
     #[serde(rename = "ApiConfigs")]
     pub api_configs: Vec<ApiConfig>,
     
@@ -42,23 +44,19 @@ pub struct ApiConfig {
     pub rate_limit_delay: u64,
 }
 
-#[derive(Deserialize)]
-struct ApiKeysFile {
-    #[serde(flatten)]
-    keys: HashMap<String, String>,
-}
-
 impl AppConfig {
     pub fn load() -> Result<Self> {
         let mut path = env::current_exe()?;
         path.pop(); 
-        path.push("uaist_settings.json");
+        // CHANGED: Extension to .toml
+        path.push("uaist_settings.toml");
 
         let content = fs::read_to_string(&path)
-            .map_err(|_| anyhow::anyhow!("Could not find 'uaist_settings.json'. Please ensure it is in the same folder as the executable."))?;
+            .map_err(|_| anyhow::anyhow!("Could not find 'uaist_settings.toml'. Please ensure it is in the same folder as the executable."))?;
         
-        let config: AppConfig = serde_json::from_str(&content)
-            .with_context(|| format!("Failed to parse 'uaist_settings.json'. \nTip: Check if all brackets {{}} are closed, commas are correct, and all required fields are present.\\nFile: {:?}", path))?;
+        // CHANGED: Use toml::from_str instead of serde_json
+        let config: AppConfig = toml::from_str(&content)
+            .with_context(|| format!("Failed to parse 'uaist_settings.toml'. \nTip: Check for syntax errors (e.g. unclosed strings).\nFile: {:?}", path))?;
             
         Ok(config)
     }
@@ -66,16 +64,18 @@ impl AppConfig {
     pub fn merge_api_keys(&mut self) -> Result<()> {
         let mut path = env::current_exe()?;
         path.pop();
-        path.push("uaist_api_keys.json");
+        // CHANGED: Extension to .toml
+        path.push("uaist_api_keys.toml");
 
         if path.exists() {
             let content = fs::read_to_string(&path)
-                .with_context(|| "Failed to read 'uaist_api_keys.json'.")?;
+                .with_context(|| "Failed to read 'uaist_api_keys.toml'.")?;
             
-            let key_file: ApiKeysFile = serde_json::from_str(&content)
-                .with_context(|| "Failed to parse 'uaist_api_keys.json'. Check JSON syntax.")?;
+            // TOML maps top-level keys directly to a HashMap
+            let keys: HashMap<String, String> = toml::from_str(&content)
+                .with_context(|| "Failed to parse 'uaist_api_keys.toml'. Ensure format is 'nick = \"key\"'.")?;
                 
-            self.api_keys = key_file.keys;
+            self.api_keys = keys;
         }
         Ok(())
     }

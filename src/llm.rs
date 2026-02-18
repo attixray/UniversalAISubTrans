@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use reqwest::Client;
 use std::fs;
 
-// CHANGED: Added `debug` and `batch_idx` parameters to handle saving inside the function
 pub async fn call_llm(
     config: &ApiConfig, 
     api_key: &str, 
@@ -18,7 +17,8 @@ pub async fn call_llm(
     // Prepare the full prompt text based on provider style
     let (request_body, full_debug_text) = match config.provider.as_str() {
         "Gemini" => {
-            let url = format!("{}?key={}", config.endpoint, api_key);
+            // FIXED: Removed unused 'url' variable definition here
+            // It is defined later when actually making the request
             let full_text = format!("{}\n\n{}", system_prompt, user_content);
             
             let body = json!({
@@ -53,6 +53,7 @@ pub async fn call_llm(
     // 2. SEND REQUEST
     let resp = match config.provider.as_str() {
         "Gemini" => {
+             // We define and use 'url' here, where it is actually needed
              let url = format!("{}?key={}", config.endpoint, api_key);
              client.post(&url).json(&request_body).send().await?
         },

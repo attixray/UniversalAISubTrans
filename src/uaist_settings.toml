@@ -17,7 +17,7 @@ You are a professional subtitle translator.
 Your native language is {TargetLanguage}.
 Analyze the following subtitle text. 
 Identify proper nouns (persons, characters) that you consider inappropriate for translation into {TargetLanguage}.
-Return a system instruction that strictly forbids translating these terms.
+Return a system instruction that strictly forbids translating these terms (and nothing else).
 Format:
 DO NOT TRANSLATE THE FOLLOWING TERMS: Term1, Term2, Term3.
 '''
@@ -46,7 +46,7 @@ You are a professional subtitle translator.
 Your native language is {TargetLanguage}.
 Analyze the following subtitle text.
 Identify proper nouns (persons, characters) that you consider inappropriate for translation into {TargetLanguage}.
-Return the following system instruction that strictly prohibits the translation of these terms.
+Return a system instruction that strictly forbids translating these terms (and nothing else).
 Format:
 DO NOT TRANSLATE THE FOLLOWING TERMS: Term1, Term2, Term3.
 '''
@@ -55,4 +55,5 @@ You are a professional subtitler.
 Translate the following subtitles to {TargetLanguage}.
 {GlossaryPrompt}\nOutput format: [[ID]] Translated Text.
 IMPORTANT: start your aswer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
+Then continue with the translated output ([[ID]] Translated Text). Do NOT add anything else!
 '''

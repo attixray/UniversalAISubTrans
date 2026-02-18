@@ -34,6 +34,11 @@ pub struct ApiConfig {
     #[serde(rename = "MakeGlossaryPrompt")]
     pub make_glossary_prompt: Option<String>,
 
+    // Optional character limit for glossary generation
+    // Useful for providers with smaller context windows (like Groq/Llama)
+    #[serde(rename = "GlossaryContextLimit")]
+    pub glossary_context_limit: Option<usize>,
+
     #[serde(rename = "TranslationPrompt")]
     pub translation_prompt: String,
     #[serde(rename = "BatchSize")]
@@ -48,13 +53,11 @@ impl AppConfig {
     pub fn load() -> Result<Self> {
         let mut path = env::current_exe()?;
         path.pop(); 
-        // CHANGED: Extension to .toml
         path.push("uaist_settings.toml");
 
         let content = fs::read_to_string(&path)
             .map_err(|_| anyhow::anyhow!("Could not find 'uaist_settings.toml'. Please ensure it is in the same folder as the executable."))?;
         
-        // CHANGED: Use toml::from_str instead of serde_json
         let config: AppConfig = toml::from_str(&content)
             .with_context(|| format!("Failed to parse 'uaist_settings.toml'. \nTip: Check for syntax errors (e.g. unclosed strings).\nFile: {:?}", path))?;
             
@@ -64,14 +67,12 @@ impl AppConfig {
     pub fn merge_api_keys(&mut self) -> Result<()> {
         let mut path = env::current_exe()?;
         path.pop();
-        // CHANGED: Extension to .toml
         path.push("uaist_api_keys.toml");
 
         if path.exists() {
             let content = fs::read_to_string(&path)
                 .with_context(|| "Failed to read 'uaist_api_keys.toml'.")?;
             
-            // TOML maps top-level keys directly to a HashMap
             let keys: HashMap<String, String> = toml::from_str(&content)
                 .with_context(|| "Failed to parse 'uaist_api_keys.toml'. Ensure format is 'nick = \"key\"'.")?;
                 

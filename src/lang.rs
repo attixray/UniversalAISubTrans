@@ -1,6 +1,5 @@
 use std::fs;
 use std::env;
-// Removed unused import: use std::collections::HashMap;
 
 pub fn resolve_language(code: &str) -> String {
     // 1. Try Custom File
@@ -20,7 +19,7 @@ pub fn resolve_language(code: &str) -> String {
         }
     }
 
-    // 2. Try Isolang (ISO 639-1 or 639-2)
+    // 2. Try Isolang
     if let Some(lang) = isolang::Language::from_639_1(code) {
         return lang.to_name().to_string();
     }
@@ -30,4 +29,44 @@ pub fn resolve_language(code: &str) -> String {
 
     // 3. Fallback
     code.to_string()
+}
+
+// Helper to get all possible filename codes for a language
+pub fn get_possible_codes(source_name: &str) -> Vec<String> {
+    let mut codes = Vec::new();
+    codes.push(source_name.to_string());
+    
+    let lower_name = source_name.to_lowercase();
+
+    // Get ISO codes
+    if let Some(iso) = isolang::Language::from_name(source_name) {
+        codes.push(iso.to_639_1().unwrap_or("").to_string());
+        codes.push(iso.to_639_3().to_string());
+    }
+
+    // Explicit Mappings (Bibliographic/Subtitle conventions)
+    match lower_name.as_str() {
+        "german" | "deu" | "ger" => codes.push("ger".to_string()),
+        "french" | "fra" | "fre" => codes.push("fre".to_string()),
+        "spanish" | "spa" | "es" => codes.push("spa".to_string()),
+        "italian" | "ita" | "it" => codes.push("ita".to_string()),
+        "japanese" | "jpn" => codes.push("jpn".to_string()),
+        "chinese" | "zho" | "chi" => codes.push("chi".to_string()),
+        "dutch" | "nld" | "dut" => codes.push("dut".to_string()),
+        "russian" | "rus" => codes.push("rus".to_string()),
+        "hungarian" | "hun" => codes.push("hun".to_string()),
+        "english" | "eng" => codes.push("eng".to_string()),
+        "romanian" | "ron" | "rum" => codes.push("rum".to_string()),
+        "greek" | "ell" | "gre" => codes.push("gre".to_string()),
+        _ => {}
+    }
+    
+    // Sort and Deduplicate
+    let mut unique_codes: Vec<String> = codes.into_iter()
+        .filter(|c| !c.is_empty())
+        .collect();
+    unique_codes.sort();
+    unique_codes.dedup();
+    
+    unique_codes
 }

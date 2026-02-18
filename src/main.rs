@@ -83,7 +83,7 @@ async fn main() -> Result<()> {
     println!("Done. ({} blocks found)", srt_file.blocks.len());
 
     // ---------------------------------------------------------
-    // NEW FEATURE: Glossary Generation
+    // Glossary Generation
     // ---------------------------------------------------------
     let glossary_path = srt_path.with_extension("glossprompt");
 
@@ -93,19 +93,32 @@ async fn main() -> Result<()> {
 
         println!("\nGenerating glossary using LLM...");
         
-        let full_text: String = srt_file.blocks.iter()
+        // 1. Extract pure text
+        let mut full_text: String = srt_file.blocks.iter()
             .map(|b| b.text.as_str())
             .collect::<Vec<&str>>()
             .join("\n");
 
-        // CHANGED: Replace {TargetLanguage} in the glossary prompt template
+        // 2. CHECK CONTEXT LIMIT (The "Cutting" Logic)
+        if let Some(limit) = api_config.glossary_context_limit {
+            if full_text.len() > limit {
+                println!("Warning: Text length ({} chars) exceeds provider limit ({} chars). Truncating...", full_text.len(), limit);
+                // Safe truncation respecting utf8 boundaries
+                if let Some((idx, _)) = full_text.char_indices().nth(limit) {
+                    full_text.truncate(idx);
+                }
+                full_text.push_str("\n...[Truncated due to context limit]");
+            }
+        }
+
+        // 3. Inject Target Language into prompt
         let final_glossary_prompt = glossary_prompt_template
             .replace("{TargetLanguage}", &full_lang_name);
 
         let glossary_response = llm::call_llm(
             api_config,
             api_key,
-            &final_glossary_prompt, // Pass the processed prompt string
+            &final_glossary_prompt, 
             &full_text,
             args.debug,
             999999 
@@ -232,42 +245,8 @@ async fn main() -> Result<()> {
     let output_path = if let Some(source_name) = most_likely_source {
         println!("Detected Source Language: {}", source_name);
         
-        let mut possible_codes = Vec::new();
-        possible_codes.push(source_name.clone()); 
-        
-        let lower_name = source_name.to_lowercase();
-
-        if let Some(iso) = isolang::Language::from_name(&source_name) {
-            possible_codes.push(iso.to_639_1().unwrap_or("").to_string());
-            possible_codes.push(iso.to_639_3().to_string());
-        }
-
-        match lower_name.as_str() {
-            "german" | "deu" | "ger" => possible_codes.push("ger".to_string()),
-            "french" | "fra" | "fre" => possible_codes.push("fre".to_string()),
-            "spanish" | "spa" | "es" => possible_codes.push("spa".to_string()),
-            "italian" | "ita" | "it" => possible_codes.push("ita".to_string()),
-            "japanese" | "jpn" => possible_codes.push("jpn".to_string()),
-            "chinese" | "zho" | "chi" => possible_codes.push("chi".to_string()),
-            "dutch" | "nld" | "dut" => possible_codes.push("dut".to_string()),
-            "russian" | "rus" => possible_codes.push("rus".to_string()),
-            "hungarian" | "hun" => possible_codes.push("hun".to_string()),
-            "english" | "eng" => possible_codes.push("eng".to_string()),
-            _ => {}
-        }
-        
-        let current_codes = possible_codes.clone();
-        for code in current_codes {
-            match code.as_str() {
-                "deu" => possible_codes.push("ger".to_string()),
-                "fra" => possible_codes.push("fre".to_string()),
-                "zho" => possible_codes.push("chi".to_string()),
-                "nld" => possible_codes.push("dut".to_string()),
-                "ron" => possible_codes.push("rum".to_string()),
-                "ell" => possible_codes.push("gre".to_string()),
-                _ => {}
-            }
-        }
+        // Use the new helper to get possible codes
+        let possible_codes = lang::get_possible_codes(&source_name);
 
         let original_filename = srt_path.file_name().unwrap().to_string_lossy().to_string();
         
@@ -285,9 +264,7 @@ async fn main() -> Result<()> {
         let mut replaced = false;
 
         for code in possible_codes {
-            if code.is_empty() { continue; }
             let suffix = format!(".{}", code);
-            
             if new_base.to_lowercase().ends_with(&suffix.to_lowercase()) {
                 let new_len = new_base.len() - suffix.len();
                 new_base.truncate(new_len);
@@ -314,11 +291,37 @@ async fn main() -> Result<()> {
         }
     };
 
+    let final_output_path = find_unique_filename(output_path);
+
     let final_srt = SrtFile { blocks: processed_blocks };
-    final_srt.save(&output_path)?;
+    final_srt.save(&final_output_path)?;
     std::fs::remove_file(cache_path).ok();
     
-    println!("Saved to: {:?}", output_path);
+    println!("Saved to: {:?}", final_output_path);
 
     Ok(())
+}
+
+fn find_unique_filename(path: PathBuf) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+
+    let mut counter = 2;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+    let extension = path.extension().unwrap_or_default().to_string_lossy().to_string();
+    let parent = path.parent().unwrap(); // Assuming parent exists
+
+    loop {
+        let new_filename = if extension.is_empty() {
+            format!("{}({})", stem, counter)
+        } else {
+            format!("{}({}).{}", stem, counter, extension)
+        };
+        let new_path = parent.join(new_filename);
+        if !new_path.exists() {
+            return new_path;
+        }
+        counter += 1;
+    }
 }

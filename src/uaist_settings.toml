@@ -40,6 +40,7 @@ Model = "llama-3.3-70b-versatile"
 BatchSize = 40
 WindowOverlap = 4
 RateLimitDelay = 500
+GlossaryContextLimit = 200000 # Limit to 200,000 characters (approx 50k tokens) to be safe
 
 MakeGlossaryPrompt = '''
 You are a professional subtitle translator.

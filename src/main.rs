@@ -62,18 +62,17 @@ async fn main() -> Result<()> {
     // Determine Provider
     let nick = args.provider_nick.unwrap_or(config.default_provider_nick.clone());
     
-    // CHANGED: Search if the chosen 'nick' is contained in the 'nicks' list of any config
+    // Search if the chosen 'nick' is contained in the 'nicks' list of any config
     let api_config = config.api_configs.iter()
         .find(|c| c.nicks.contains(&nick))
         .context(format!("Provider nick '{}' not found in any configuration group in settings.", nick))?;
 
     let api_key = config.api_keys.get(&nick)
-        .context(format!("No API key found for nick '{}'. Check 'uaist_api_keys.json'.", nick))?;
+        .context(format!("No API key found for nick '{}'. Check 'uaist_api_keys.toml'.", nick))?;
 
     // Progressive Output
     println!("Input File: {:?}", srt_path.file_name().unwrap_or_default());
     println!("Target:     {}", full_lang_name);
-    // Print the specific nick being used, and the model
     println!("Provider:   {} ({})", nick, api_config.model);
     println!("--------------------------------------");
 
@@ -90,7 +89,7 @@ async fn main() -> Result<()> {
 
     if args.make_glossary {
         let glossary_prompt_template = api_config.make_glossary_prompt.as_ref()
-            .ok_or_else(|| anyhow!("Configuration Error: The provider '{}' is missing the 'MakeGlossaryPrompt' field in uaist_settings.json.", nick))?;
+            .ok_or_else(|| anyhow!("Configuration Error: The provider '{}' is missing the 'MakeGlossaryPrompt' field in uaist_settings.toml.", nick))?;
 
         println!("\nGenerating glossary using LLM...");
         
@@ -99,10 +98,14 @@ async fn main() -> Result<()> {
             .collect::<Vec<&str>>()
             .join("\n");
 
+        // CHANGED: Replace {TargetLanguage} in the glossary prompt template
+        let final_glossary_prompt = glossary_prompt_template
+            .replace("{TargetLanguage}", &full_lang_name);
+
         let glossary_response = llm::call_llm(
             api_config,
             api_key,
-            glossary_prompt_template, 
+            &final_glossary_prompt, // Pass the processed prompt string
             &full_text,
             args.debug,
             999999 

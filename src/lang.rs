@@ -1,15 +1,20 @@
 use std::fs;
 use std::env;
+use std::collections::HashMap;
 
 pub fn resolve_language(code: &str) -> String {
-    // 1. Try Custom File
+    // 1. Try Custom File (TOML)
     if let Ok(mut path) = env::current_exe() {
         path.pop();
-        path.push("uaist_custom_languages.txt");
+        // CHANGED: Use .toml extension
+        path.push("uaist_custom_languages.toml");
+        
         if path.exists() {
             if let Ok(content) = fs::read_to_string(path) {
-                for line in content.lines() {
-                    if let Some((key, val)) = line.split_once('=') {
+                // Parse directly into a HashMap
+                if let Ok(custom_map) = toml::from_str::<HashMap<String, String>>(&content) {
+                    // Case-insensitive lookup
+                    for (key, val) in custom_map {
                         if key.trim().eq_ignore_ascii_case(code) {
                             return val.trim().to_string();
                         }
@@ -27,11 +32,9 @@ pub fn resolve_language(code: &str) -> String {
         return lang.to_name().to_string();
     }
 
-    // 3. Fallback
     code.to_string()
 }
 
-// Helper to get all possible filename codes for a language
 pub fn get_possible_codes(source_name: &str) -> Vec<String> {
     let mut codes = Vec::new();
     codes.push(source_name.to_string());

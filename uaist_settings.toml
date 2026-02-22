@@ -10,6 +10,10 @@ Model = "gemini-2.5-flash"
 BatchSize = 200
 WindowOverlap = 10
 RateLimitDelay = 7000
+GlossaryMaxRetries = 2
+GlossaryRetryDelay = 5000
+TranslationMaxRetries = 3
+TranslationRetryDelay = 10000
 
 # You can use standard python-style multi-line strings!
 MakeGlossaryPrompt = '''
@@ -39,8 +43,12 @@ Endpoint = "https://api.groq.com/openai/v1/chat/completions"
 Model = "llama-3.3-70b-versatile"
 BatchSize = 40
 WindowOverlap = 4
-RateLimitDelay = 500
+RateLimitDelay = 3000
 GlossaryContextLimit = 200000 # Limit to 200,000 characters (approx 50k tokens) to be safe
+GlossaryMaxRetries = 2
+GlossaryRetryDelay = 5000
+TranslationMaxRetries = 3
+TranslationRetryDelay = 10000
 
 MakeGlossaryPrompt = '''
 You are a professional subtitle translator.
@@ -55,6 +63,6 @@ TranslationPrompt = '''
 You are a professional subtitler.
 Translate the following subtitles to {TargetLanguage}.
 {GlossaryPrompt}\nOutput format: [[ID]] Translated Text.
-IMPORTANT: start your aswer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
+IMPORTANT: start your answer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
 Then continue with the translated output ([[ID]] Translated Text). Do NOT add anything else!
 '''

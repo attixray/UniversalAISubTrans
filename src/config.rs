@@ -39,6 +39,19 @@ pub struct ApiConfig {
     #[serde(rename = "GlossaryContextLimit")]
     pub glossary_context_limit: Option<usize>,
 
+    // NEW FIELDS: Configurable retry logic per type
+    #[serde(rename = "GlossaryMaxRetries")]
+    pub glossary_max_retries: Option<usize>,
+
+    #[serde(rename = "GlossaryRetryDelay")]
+    pub glossary_retry_delay: Option<u64>,
+
+    #[serde(rename = "TranslationMaxRetries")]
+    pub translation_max_retries: Option<usize>,
+
+    #[serde(rename = "TranslationRetryDelay")]
+    pub translation_retry_delay: Option<u64>,
+
     #[serde(rename = "TranslationPrompt")]
     pub translation_prompt: String,
     #[serde(rename = "BatchSize")]

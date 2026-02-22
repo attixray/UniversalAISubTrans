@@ -1,6 +1,6 @@
 [package]
 name = "uaist"
-version = "3.0.0"
+version = "3.4.0"
 edition = "2021"
 
 [dependencies]
@@ -14,3 +14,4 @@ clap = { version = "4.4", features = ["derive"] }
 indicatif = "0.17"
 isolang = "2.3"
 anyhow = "1.0"
+glob = "0.3.1"

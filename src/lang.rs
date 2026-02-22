@@ -2,11 +2,15 @@ use std::fs;
 use std::env;
 use std::collections::HashMap;
 
+// Spec 7.1: Language Resolution
+// First try to resolve the full language name by using the uaist_custom_languages.toml 
+// Then try to resolve via ISO 639-2 or ISO 639-1. 
+// If not successful, use the given language name without decoding it.
 pub fn resolve_language(code: &str) -> String {
     // 1. Try Custom File (TOML)
     if let Ok(mut path) = env::current_exe() {
         path.pop();
-        // CHANGED: Use .toml extension
+        // Spec 3.1: File Structure
         path.push("uaist_custom_languages.toml");
         
         if path.exists() {
@@ -24,7 +28,7 @@ pub fn resolve_language(code: &str) -> String {
         }
     }
 
-    // 2. Try Isolang
+    // 2. Try Isolang (ISO 639-1 / 639-3)
     if let Some(lang) = isolang::Language::from_639_1(code) {
         return lang.to_name().to_string();
     }
@@ -35,6 +39,8 @@ pub fn resolve_language(code: &str) -> String {
     code.to_string()
 }
 
+// Spec 6.2: Intelligent Filename Generation (Standalone mode)
+// Resolve the Winner Name to a list of possible codes to support common subtitle conventions.
 pub fn get_possible_codes(source_name: &str) -> Vec<String> {
     let mut codes = Vec::new();
     codes.push(source_name.to_string());
@@ -47,7 +53,7 @@ pub fn get_possible_codes(source_name: &str) -> Vec<String> {
         codes.push(iso.to_639_3().to_string());
     }
 
-    // Explicit Mappings (Bibliographic/Subtitle conventions)
+    // Spec 6.2: Explicit Mappings (Bibliographic/Subtitle conventions)
     match lower_name.as_str() {
         "german" | "deu" | "ger" => codes.push("ger".to_string()),
         "french" | "fra" | "fre" => codes.push("fre".to_string()),

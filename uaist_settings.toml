@@ -1,6 +1,17 @@
 DefaultProviderNick = "gemini"
 DefaultTargetLanguage = "hun"
 
+# --- Media files (standalone .mkv/.mp4 input + plugin mode) -------------------
+# These are OPTIONAL. When you run `uaist -i "movie.mkv" -t hun`, uaist probes
+# the file itself (via ffprobe), picks the best source subtitle and translates.
+#   FfprobePath / FfmpegPath: default to bare names resolved on PATH.
+#   PreferredSourceLanguages: most-preferred source first (e.g. ["eng","jpn"]).
+#   ForcedSubDetectionThreshold: min srt bytes-per-minute (default 80).
+# FfprobePath = "ffprobe"
+# FfmpegPath = "ffmpeg"
+PreferredSourceLanguages = ["eng", "jpn", "ger"]
+# ForcedSubDetectionThreshold = 80
+
 # --- Provider 1: Gemini (latest free model) ---
 # Free models on the Google AI Studio free tier (June 2026):
 #   gemini-3.5-flash      -> newest, most capable free Flash model (recommended)

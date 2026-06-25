@@ -14,9 +14,34 @@ pub struct AppConfig {
     // In TOML, this maps to [[ApiConfigs]]
     #[serde(rename = "ApiConfigs")]
     pub api_configs: Vec<ApiConfig>,
-    
+
+    // --- Media handling (standalone .mkv/.mp4 input + plugin mode) ---------
+    // Paths to ffprobe/ffmpeg. Default to bare names resolved via PATH.
+    #[serde(rename = "FfprobePath", default)]
+    pub ffprobe_path: Option<String>,
+    #[serde(rename = "FfmpegPath", default)]
+    pub ffmpeg_path: Option<String>,
+    // Preferred source languages for media files (most preferred first).
+    #[serde(rename = "PreferredSourceLanguages", default)]
+    pub preferred_source_languages: Vec<String>,
+    // Forced-subtitle detection threshold (min srt bytes per minute).
+    #[serde(rename = "ForcedSubDetectionThreshold", default)]
+    pub forced_sub_detection_threshold: Option<u64>,
+
     #[serde(skip)]
     pub api_keys: HashMap<String, String>,
+}
+
+impl AppConfig {
+    pub fn ffprobe_path(&self) -> String {
+        self.ffprobe_path.clone().unwrap_or_else(|| "ffprobe".to_string())
+    }
+    pub fn ffmpeg_path(&self) -> String {
+        self.ffmpeg_path.clone().unwrap_or_else(|| "ffmpeg".to_string())
+    }
+    pub fn forced_threshold(&self) -> u64 {
+        self.forced_sub_detection_threshold.unwrap_or(80)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

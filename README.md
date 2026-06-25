@@ -21,3 +21,35 @@ Ensure you have Rust installed, then build from source:
 git clone [https://github.com/YourUsername/uaist.git](https://github.com/YourUsername/uaist.git)
 cd uaist
 cargo build --release
+```
+
+## 🎬 Usage
+
+### Translate a subtitle file
+
+```bash
+uaist -i "movies/Dune.Part.Two.eng.srt" -t hun
+```
+
+### Translate directly from a media file (.mkv/.mp4/...)
+
+Point `uaist` at a video and it will probe the file itself (via `ffprobe`),
+detect whether the target language is already present, pick the best source
+subtitle (internal track or sibling `.srt`), extract it with `ffmpeg`, and
+translate:
+
+```bash
+uaist -i "Movies/Inception (2010)/Inception.2010.1080p.mkv" -t hun
+```
+
+Source selection honours `PreferredSourceLanguages` in `uaist_settings.toml`
+(English first by default). `ffprobe`/`ffmpeg` are taken from `FfprobePath` /
+`FfmpegPath` (defaulting to bare names on `PATH`).
+
+**Exit codes (media mode)** — useful for scripting / [`uaiscan`](../UniversalAISubScanner):
+`0` translated · `2` target already present · `3` no translatable source · `1` error.
+
+### Plugin mode (media servers)
+
+`uaist --pluginmode <payload.json>` is unchanged — for Emby/Jellyfin/Plex
+triggers that pass a pre-enumerated stream list.

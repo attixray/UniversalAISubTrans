@@ -1,19 +1,35 @@
 DefaultProviderNick = "gemini"
 DefaultTargetLanguage = "hun"
 
-# --- Provider 1: Gemini ---
+# --- Provider 1: Gemini (latest free model) ---
+# Free models on the Google AI Studio free tier (June 2026):
+#   gemini-3.5-flash      -> newest, most capable free Flash model (recommended)
+#   gemini-3.1-flash-lite -> fastest / highest daily quota (see Provider 2 below)
+#   gemini-2.5-flash      -> previous generation (still free)
+# Tip: "gemini-flash-latest" is a moving alias that always points to the newest Flash.
+# Get a free key (no credit card needed): https://aistudio.google.com/app/apikey
 [[ApiConfigs]]
 Nicks = ["gemini", "gemini1"]
 Provider = "Gemini"
-Endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-Model = "gemini-2.5-flash"
+Endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"
+Model = "gemini-3.5-flash"
 BatchSize = 200
 WindowOverlap = 10
+# Free tier ~10 requests/min -> keep >6000ms between calls to avoid 429s
 RateLimitDelay = 7000
 GlossaryMaxRetries = 2
 GlossaryRetryDelay = 5000
 TranslationMaxRetries = 3
 TranslationRetryDelay = 10000
+
+# --- Auto-fallback ---
+# If this provider runs out of retries on a batch (quota / 429 / 5xx),
+# automatically switch to these providers in order. Each must exist below
+# and have a key in uaist_api_keys.toml.
+Fallbacks = ["geminilite", "groq"]
+# true  = once we fall back, stay on the new provider for the rest of the file.
+# false = retry this primary provider first on every new batch.
+StickyFallback = true
 
 # You can use standard python-style multi-line strings!
 MakeGlossaryPrompt = '''
@@ -35,7 +51,47 @@ Multiline texts can be translated and returned in multiple lines accordingly.
 The first line should be the: [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: [[99999999]] Korean)
 '''
 
-# --- Provider 2: Groq ---
+# --- Provider 2: Gemini Flash-Lite (free, faster + higher daily quota) ---
+# gemini-3.1-flash-lite: ~15 req/min and a larger requests-per-day allowance.
+# Ideal for large batch subtitle jobs where throughput matters more than peak quality.
+# Use it with:  --provider geminilite
+[[ApiConfigs]]
+Nicks = ["geminilite", "geminilite1"]
+Provider = "Gemini"
+Endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
+Model = "gemini-3.1-flash-lite"
+BatchSize = 200
+WindowOverlap = 10
+# Free tier ~15 requests/min -> ~4500ms keeps a safe margin
+RateLimitDelay = 4500
+GlossaryMaxRetries = 2
+GlossaryRetryDelay = 5000
+TranslationMaxRetries = 3
+TranslationRetryDelay = 10000
+# When run as the primary provider, fall back to these:
+Fallbacks = ["gemini", "groq"]
+StickyFallback = true
+
+MakeGlossaryPrompt = '''
+You are a professional subtitle translator.
+Your native language is {TargetLanguage}.
+Analyze the following subtitle text.
+Identify proper nouns (persons, characters) that you consider inappropriate for translation into {TargetLanguage}.
+Return a system instruction that strictly forbids translating these terms (and nothing else).
+Format:
+DO NOT TRANSLATE THE FOLLOWING TERMS: Term1, Term2, Term3.
+'''
+
+TranslationPrompt = '''
+You are a professional subtitler.
+Translate the following subtitles to {TargetLanguage}.
+{GlossaryPrompt}
+Output format: [[ID]] Translated Text.
+Multiline texts can be translated and returned in multiple lines accordingly.
+The first line should be the: [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: [[99999999]] Korean)
+'''
+
+# --- Provider 3: Groq ---
 [[ApiConfigs]]
 Nicks = ["groq"]
 Provider = "Groq"

@@ -1,15 +1,26 @@
 use anyhow::{Context, Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{PathBuf, Path};
 use std::time::Duration;
 use tokio::time::sleep;
+use reqwest::Client;
 use std::fs;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ApiConfig};
 use crate::srt::{SrtFile, SubtitleBlock, parse_response};
 use crate::lang;
 use crate::llm;
+
+/// Resolve a provider nickname to its config + API key.
+fn resolve_provider<'a>(config: &'a AppConfig, nick: &str) -> Result<(&'a ApiConfig, &'a String)> {
+    let cfg = config.api_configs.iter()
+        .find(|c| c.nicks.iter().any(|n| n == nick))
+        .with_context(|| format!("Provider nick '{}' not found in configuration.", nick))?;
+    let key = config.api_keys.get(nick)
+        .with_context(|| format!("API key missing for provider '{}'. Add it to uaist_api_keys.toml.", nick))?;
+    Ok((cfg, key))
+}
 
 /// Spec Section 5: Core Translation Logic
 /// Core translation loop featuring the Sliding Window mechanism and Resume Cache.
@@ -23,11 +34,42 @@ pub async fn translate_srt(
     debug: bool
 ) -> Result<Option<String>> {
     
-    let api_config = config.api_configs.iter()
-        .find(|c| c.nicks.contains(&provider_nick.to_string()))
-        .with_context(|| format!("Provider nick '{}' not found in configuration.", provider_nick))?;
-        
-    let api_key = config.api_keys.get(provider_nick).context("API key missing for provider")?;
+    // Build the provider chain: the primary provider followed by its configured
+    // fallbacks (deduplicated; any unresolvable fallback is skipped with a note).
+    let (primary_cfg, primary_key) = resolve_provider(config, provider_nick)?;
+    let mut chain: Vec<(String, &ApiConfig, &String)> =
+        vec![(provider_nick.to_string(), primary_cfg, primary_key)];
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(provider_nick.to_string());
+
+    if let Some(fallbacks) = &primary_cfg.fallbacks {
+        for fb in fallbacks {
+            if !seen.insert(fb.clone()) {
+                continue;
+            }
+            match resolve_provider(config, fb) {
+                Ok((cfg, key)) => chain.push((fb.clone(), cfg, key)),
+                Err(e) => println!("Note: skipping fallback provider '{}': {}", fb, e),
+            }
+        }
+    }
+
+    if chain.len() > 1 {
+        let names: Vec<&str> = chain.iter().map(|(n, _, _)| n.as_str()).collect();
+        println!("Provider chain: {}", names.join(" -> "));
+    }
+
+    // Windowing parameters come from the primary provider so the sliding window
+    // stays consistent for the whole file even if we fall back mid-way.
+    let batch_size = primary_cfg.batch_size;
+    let overlap = primary_cfg.window_overlap;
+    let sticky = primary_cfg.sticky_fallback.unwrap_or(true);
+
+    // Shared HTTP client (connection pooling + a sane per-request timeout).
+    let client = Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .context("Failed to build HTTP client")?;
 
     let srt_file = SrtFile::parse(input_path)?;
     let total_blocks = srt_file.blocks.len();
@@ -49,10 +91,10 @@ pub async fn translate_srt(
         }
     }
 
-    // Spec 4.1: The Sliding Window Context
-    let batch_size = api_config.batch_size;
-    let overlap = api_config.window_overlap;
+    // Spec 4.1: The Sliding Window Context (batch_size / overlap resolved above)
     let mut current_idx = 0;
+    // Sticky fallback: index into `chain` of the provider that last succeeded.
+    let mut active = 0usize;
 
     let pb = ProgressBar::new(total_blocks as u64);
     pb.set_style(ProgressStyle::default_bar()
@@ -80,80 +122,104 @@ pub async fn translate_srt(
             continue;
         }
 
-        // Spec 5.3: Build Context Prompt (Sliding Window)
+        // Spec 5.3: Build Context Prompt (Sliding Window).
+        // Note: timestamps are intentionally NOT sent — the model only needs the
+        // text, and including timestamps tempts it to echo them back into the
+        // "translation". They are reattached from the original at save time.
         let mut user_content = String::new();
         if context_start < current_idx {
             user_content.push_str("--- PREVIOUS CONTEXT (DO NOT TRANSLATE) ---\n");
             for i in context_start..current_idx {
                 let block = &srt_file.blocks[i];
-                user_content.push_str(&format!("[[{}]] {}\n{}\n\n", block.id, block.time_line, block.text));
+                user_content.push_str(&format!("[[{}]] {}\n\n", block.id, block.text));
             }
             user_content.push_str("--- NEW SUBTITLES TO TRANSLATE ---\n");
         }
         for i in current_idx..end_idx {
             let block = &srt_file.blocks[i];
-            user_content.push_str(&format!("[[{}]] {}\n{}\n\n", block.id, block.time_line, block.text));
+            user_content.push_str(&format!("[[{}]] {}\n\n", block.id, block.text));
         }
 
         // Spec 7.1: Resolve Target Language for prompt injection
         let target_lang_name = lang::resolve_language(target_lang);
 
-        // Spec 3.3: Construct Prompt with injection
-        let system_prompt = api_config.translation_prompt
-            .replace("{TargetLanguage}", &target_lang_name)
-            .replace("{GlossaryPrompt}", ""); 
-
-        // Spec 4.3: Smart Partial-Batch Recovery (Retry Loop)
-        let mut attempt = 0;
-        let max_retries = 3; 
+        // Spec 4.3 + Auto-fallback: try each provider in the chain (starting from
+        // the last successful one when sticky), each with its own retry budget.
+        let start_provider = if sticky { active } else { 0 };
         let mut success = false;
 
-        while attempt < max_retries {
-            sleep(Duration::from_millis(api_config.rate_limit_delay)).await;
+        'providers: for p in start_provider..chain.len() {
+            let nick = &chain[p].0;
+            let pcfg: &ApiConfig = chain[p].1;
+            let pkey: &String = chain[p].2;
 
-            match llm::call_llm(api_config, api_key, &system_prompt, &user_content, debug, current_idx).await {
-                Ok(response_text) => {
-                    let mut batch_map = parse_response(&response_text);
-                    
-                    // Spec 5.3: Source Detection via ID [[99999999]]
-                    if let Some(lang) = batch_map.remove(&99999999) {
-                        let weight = end_idx - current_idx;
-                        *language_votes.entry(lang.trim().to_string()).or_insert(0) += weight;
-                    }
+            // Spec 3.3: Construct prompt using THIS provider's template.
+            let system_prompt = pcfg.translation_prompt
+                .replace("{TargetLanguage}", &target_lang_name)
+                .replace("{GlossaryPrompt}", "");
 
-                    // Spec 4.3: Smart Partial-Batch Recovery logic
-                    let mut missing = 0;
-                    for i in current_idx..end_idx {
-                        let block_id = srt_file.blocks[i].id;
-                        if let Some(translated_text) = batch_map.remove(&block_id) {
-                            processed_map.insert(block_id, translated_text);
-                        } else {
-                            missing += 1;
+            let max_retries = pcfg.translation_max_retries.unwrap_or(3).max(1);
+            let retry_delay = pcfg.translation_retry_delay.unwrap_or(5000);
+
+            let mut attempt = 0;
+            while attempt < max_retries {
+                sleep(Duration::from_millis(pcfg.rate_limit_delay)).await;
+
+                match llm::call_llm(&client, pcfg, pkey, &system_prompt, &user_content, debug, current_idx).await {
+                    Ok(response_text) => {
+                        let mut batch_map = parse_response(&response_text);
+
+                        // Spec 5.3: Source Detection via ID [[99999999]]
+                        if let Some(lang) = batch_map.remove(&99999999) {
+                            let weight = end_idx - current_idx;
+                            *language_votes.entry(lang.trim().to_string()).or_insert(0) += weight;
                         }
-                    }
 
-                    if missing == 0 {
-                        success = true;
-                        break;
-                    } else {
-                        if debug {
-                            println!("Warning: Missing {} translations in batch {}-{}. Retrying...", missing, current_idx, end_idx);
+                        // Merge any translations we got into the running map.
+                        for i in current_idx..end_idx {
+                            let block_id = srt_file.blocks[i].id;
+                            if let Some(translated_text) = batch_map.remove(&block_id) {
+                                processed_map.insert(block_id, translated_text);
+                            }
+                        }
+
+                        // Count what's STILL missing (across all prior attempts),
+                        // not just this response — so partial successes accumulate.
+                        let missing = (current_idx..end_idx)
+                            .filter(|i| !processed_map.contains_key(&srt_file.blocks[*i].id))
+                            .count();
+
+                        if missing == 0 {
+                            if active != p {
+                                println!("Batch {}-{}: using fallback provider '{}'.", current_idx, end_idx, nick);
+                                active = p;
+                            }
+                            success = true;
+                            break 'providers;
+                        } else if debug {
+                            println!("Warning: {} missing in batch {}-{} via '{}'. Retrying...", missing, current_idx, end_idx, nick);
                         }
                         attempt += 1;
+                    },
+                    Err(e) => {
+                        println!("Provider '{}' error on batch {}-{} (attempt {}/{}): {}", nick, current_idx, end_idx, attempt + 1, max_retries, e);
+                        attempt += 1;
+                        if attempt < max_retries {
+                            sleep(Duration::from_millis(retry_delay)).await;
+                        }
                     }
-                },
-                Err(e) => {
-                    if debug {
-                        println!("Error on batch {}-{}: {}. Retrying...", current_idx, end_idx, e);
-                    }
-                    attempt += 1;
-                    sleep(Duration::from_millis(5000)).await;
                 }
+            }
+
+            // This provider is exhausted; announce the switch if another remains.
+            if p + 1 < chain.len() {
+                println!("Provider '{}' exhausted after {} attempts; falling back to '{}'...", nick, max_retries, chain[p + 1].0);
             }
         }
 
         if !success {
-            bail!("Failed to translate batch {}-{} after {} attempts. Check your API provider.", current_idx, end_idx, max_retries);
+            let names: Vec<&str> = chain.iter().map(|(n, _, _)| n.as_str()).collect();
+            bail!("Failed to translate batch {}-{} with all providers [{}].", current_idx, end_idx, names.join(", "));
         }
 
         // Save Cache after each successful batch

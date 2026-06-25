@@ -108,7 +108,7 @@ async fn main() -> Result<()> {
         };
 
         // Spec 7.2: State Verification (Exit 0 if already translated)
-        if state.completed_translations.iter().any(|t| t.len() >= 1 && t[0] == target_lang) {
+        if state.completed_translations.iter().any(|t| !t.is_empty() && t[0] == target_lang) {
             println!("Translation for target language '{}' already completed. Exiting 0.", target_lang);
             std::process::exit(0);
         }
@@ -153,8 +153,8 @@ async fn main() -> Result<()> {
                         let temp_path = media_dir.join(format!("{}.temp_{}.srt", media_stem, stream.index));
                         println!("Extracting internal subtitle stream {} using FFmpeg...", stream.index);
                         let status = Command::new(&data.ffmpeg_path)
-                            .args(&[
-                                "-y", 
+                            .args([
+                                "-y",
                                 "-i", &data.media_path,
                                 "-map", &format!("0:{}", stream.index),
                                 temp_path.to_str().unwrap()
@@ -251,7 +251,7 @@ async fn main() -> Result<()> {
             }
             
             let output_str = output_srt_path.to_string_lossy().into_owned();
-            if !state.completed_translations.iter().any(|t| t.len() >= 1 && t[0] == target_lang) {
+            if !state.completed_translations.iter().any(|t| !t.is_empty() && t[0] == target_lang) {
                 state.completed_translations.push(vec![target_lang.clone(), output_str]);
             }
             fs::write(&state_path, serde_json::to_string_pretty(&state)?)?;
@@ -297,7 +297,7 @@ async fn main() -> Result<()> {
             }
         }
     } else {
-        println!("Please provide either --input for Standalone mode or --pluginmode for Plugin mode.");
+        println!("Please provide either - for Standalone mode or --pluginmode for Plugin mode.");
         println!("Use --help for more details.");
     }
 

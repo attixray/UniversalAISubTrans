@@ -5,15 +5,14 @@ use reqwest::Client;
 use std::fs;
 
 pub async fn call_llm(
-    config: &ApiConfig, 
-    api_key: &str, 
-    system_prompt: &str, 
+    client: &Client,
+    config: &ApiConfig,
+    api_key: &str,
+    system_prompt: &str,
     user_content: &str,
     debug: bool,
     batch_idx: usize
 ) -> Result<String> {
-    let client = Client::new();
-
     // Prepare the full prompt text based on provider style
     let (request_body, full_debug_text) = match config.provider.as_str() {
         "Gemini" => {
@@ -76,10 +75,18 @@ pub async fn call_llm(
     // 3. EXTRACT RESPONSE
     let response_text = match config.provider.as_str() {
         "Gemini" => {
-            json["candidates"][0]["content"]["parts"][0]["text"]
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Invalid Gemini response structure"))?
-                .to_string()
+            match json["candidates"][0]["content"]["parts"][0]["text"].as_str() {
+                Some(text) => text.to_string(),
+                None => {
+                    // Surface the real reason (safety block, MAX_TOKENS, empty
+                    // candidates, etc.) so retries/fallback have useful context.
+                    let reason = json["candidates"][0]["finishReason"]
+                        .as_str()
+                        .or_else(|| json["promptFeedback"]["blockReason"].as_str())
+                        .unwrap_or("unknown");
+                    bail!("Gemini returned no text (reason: {}). Response: {}", reason, json);
+                }
+            }
         },
         "Groq" | "OpenAI" => {
             json["choices"][0]["message"]["content"]

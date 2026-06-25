@@ -1,0 +1,9 @@
+# Get your free API key here: https://aistudio.google.com/app/apikey
+# A Google AI Studio key works for ANY Gemini model, so you can reuse the same
+# key for the Flash and Flash-Lite providers.
+gemini   = "YOUR_GEMINI_KEY_HERE"
+gemini1 = "YOUR_BACKUP_KEY_HERE"
+geminilite  = "YOUR_GEMINI_KEY_HERE"
+geminilite1 = "YOUR_BACKUP_KEY_HERE"
+# Get your API key here: https://console.groq.com/keys
+groq     = "YOUR_GROQ_KEY_HERE"

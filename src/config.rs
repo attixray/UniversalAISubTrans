@@ -30,7 +30,18 @@ pub struct ApiConfig {
     pub endpoint: String,
     #[serde(rename = "Model")]
     pub model: String,
-    
+
+    // Auto-fallback: ordered list of OTHER provider nicks to try when this
+    // provider exhausts its retries on a batch (e.g. quota/5xx/429 errors).
+    // Only the primary provider's Fallbacks list is used (no nested chains).
+    #[serde(rename = "Fallbacks")]
+    pub fallbacks: Option<Vec<String>>,
+
+    // If true (default), once we fall back to another provider we stay on it for
+    // the rest of the file. If false, every new batch retries the primary first.
+    #[serde(rename = "StickyFallback")]
+    pub sticky_fallback: Option<bool>,
+
     #[serde(rename = "MakeGlossaryPrompt")]
     pub make_glossary_prompt: Option<String>,
 

@@ -79,3 +79,33 @@ pub fn get_possible_codes(source_name: &str) -> Vec<String> {
     
     unique_codes
 }
+
+/// Bibliographic ISO 639-2/B codes, keyed by their ISO 639-3 equivalent. mkv
+/// language tags and subtitle filenames conventionally use these (movie.ger.srt).
+const BIBLIOGRAPHIC: &[(&str, &str)] = &[
+    ("sqi", "alb"), ("hye", "arm"), ("eus", "baq"), ("mya", "bur"), ("zho", "chi"),
+    ("ces", "cze"), ("nld", "dut"), ("fra", "fre"), ("kat", "geo"), ("deu", "ger"),
+    ("ell", "gre"), ("isl", "ice"), ("mkd", "mac"), ("mri", "mao"), ("msa", "may"),
+    ("fas", "per"), ("ron", "rum"), ("slk", "slo"), ("bod", "tib"), ("cym", "wel"),
+];
+
+/// The code a subtitle sidecar is named with (`movie.<code>.srt`), from a language
+/// name ("English") or code ("en", "eng", "ger"): three letters, bibliographic
+/// where that differs (German -> "ger"). None if unrecognized or undetermined.
+pub fn sidecar_code(language: &str) -> Option<String> {
+    let lower = language.trim().to_lowercase();
+    if BIBLIOGRAPHIC.iter().any(|&(_, b)| b == lower) {
+        return Some(lower);
+    }
+    let wanted = lower.clone();
+    let iso = isolang::Language::from_639_3(&lower)
+        .or_else(|| isolang::Language::from_639_1(&lower))
+        .or_else(|| isolang::Language::match_names(move |n| n.eq_ignore_ascii_case(&wanted)).next())
+        .or_else(|| (lower == "greek").then_some(isolang::Language::Ell))?; // ISO name: "Modern Greek"
+    let code = iso.to_639_3();
+    if matches!(code, "und" | "mul" | "mis" | "zxx") {
+        return None; // undetermined / multiple / uncoded / no linguistic content
+    }
+    let code = BIBLIOGRAPHIC.iter().find(|&&(t, _)| t == code).map_or(code, |&(_, b)| b);
+    Some(code.to_string())
+}

@@ -1,10 +1,18 @@
-# **Software Specification: Universal AI Subtitle Translator (v4.0)**
+# **Software Specification: Universal AI Subtitle Translator (v4.1)**
+
+> **v4.1 changes vs the original spec:** standalone **media-file mode** (`-i movie.mkv`
+> self-probes via ffprobe), **multi-provider auto-fallback** (`Fallbacks` /
+> `StickyFallback` + per-provider retry config), **`--retranslate`** and **`--json`**
+> flags, and **no per-media state file** — the subtitle files next to the media are the record (the
+> extracted source is kept as `<name>.<lang>.srt`; details go to `--json`). The CLI flags are `-i/-t/-p` (not `-w/-l`). The glossary
+> feature (`--make-glossary`, `.glossprompt`, `MakeGlossaryPrompt`) is **specified but
+> not yet implemented** — `{GlossaryPrompt}` is currently substituted with an empty string.
 
 ## **1\. Project Overview**
 
 * **Name:** Universal AI Subtitle Translator (uaist)  
-* **Goal:** A high-performance Rust-based CLI tool to translate SRT files using LLMs.  
-* **Key Value:** Ensures conversational continuity through a sliding window context, provides high reliability through smart partial-batch recovery, and maintains a responsive UI.
+* **Goal:** A high-performance Rust-based CLI tool to translate SRT files — and media files directly — using LLMs.  
+* **Key Value:** Conversational continuity via a sliding window context; reliability via smart partial-batch recovery **and provider auto-fallback**; a responsive UI.
 
 ## **2\. Technical Requirements**
 
@@ -25,11 +33,17 @@ The executable reads from its own directory (env::current\_exe() parent):
    e.g.:  
    kln \= "Klingon"  
    magy \= "Magyar"  
-4. **Media Directory Files (Plugin Mode):**  
-* `<media_basename>.uaist.state`: A JSON file tracking the chosen source file and completed translations for a specific media item.  
-* `<media_basename>.uaist.source`: The intelligently selected and preserved original subtitle (in .srt format but without .srt extension) used as the translation base.
+4. **Media Directory Files (Plugin / standalone media mode):**  
+* `<media_basename>.<target>.srt`: The translation. Its presence is the record that the job is done — uaist keeps **no state file**. (Provider, model and the claimed vs verified source language are reported via `--json`; `uaiscan` stores them in its own catalog.)  
+* `<media_basename>.<lang>.srt`: The extracted internal source track, **kept as a regular subtitle** named by its language — model-verified, else the track's tag — as a three-letter code (`eng`, `jpn`; the bibliographic `ger` / `fre` / `chi` … where ISO 639-2/B differs). It is dropped instead if its language is unknown, that name is already taken, or an identical sidecar already exists. External source subtitles are translated in place and never touched.  
+* `<media_basename>.uaist.source` + `<media_basename>.uaist.<target>.cache`: Working files that exist only while a run is in progress (the extracted source and the resume cache). An interrupted run leaves them for resuming; a finished run removes them.  
+* *Legacy:* older versions left `<media_basename>.uaist.state` and `<media_basename>.uaist.source` behind. The next time uaist processes that media file it converts them: the source becomes `<media_basename>.<lang>.srt` (same rules as above) and the state file is deleted.
 
-### **3.2. Input file appendix**
+### **3.2. Input file appendix** *(planned — not yet implemented)*
+
+> ⚠️ **Status:** This `.glossprompt` mechanism is part of the planned glossary
+> feature and is **not implemented yet**. Today `{GlossaryPrompt}` is always
+> replaced with an empty string and `.glossprompt` files are ignored.
 
 If there is a file with ".glossprompt" extension beside the input file (c:\\movies\\movie.srt \+ c:\\movies\\movie.glossprompt) it must be used as {GlossaryPrompt} (See the TranslationPrompt later)
 
@@ -52,7 +66,10 @@ The application uses TOML for configuration to support comments and cleaner mult
   * Endpoint \<string\>: URL to API end point  
   * BatchSize \<integer\>: (Number of *new* blocks to translate per request.)  
   * WindowOverlap (Optional\<integer\>): (Number of *previous* blocks sent as context (specific to the model's capability)).  
-  * MakeGlossaryPrompt (Optional\<string\>): A prompt template used when the \-m flag is active. It should instruct the LLM to extract names/terms and forbid their translation.  
+  * MakeGlossaryPrompt (Optional\<string\>): *(planned, not yet implemented)* A prompt template intended for the \-m flag.  
+  * Fallbacks (Optional\<List\<String\>\>): Other provider nicks to try when this provider exhausts its retries on a batch (quota / 429 / 5xx / incomplete output). Only the active provider's list is used (no nested chains).  
+  * StickyFallback (Optional\<Bool\>): `true` (default) keeps the fallen-back provider for the rest of the file; `false` retries this provider first on every new batch.  
+  * TranslationMaxRetries / TranslationRetryDelay (Optional\<Integer\>): Per-provider retry budget (default 3) and delay in ms (default 5000) before falling back.  
   * TranslationPrompt \<string\>: System instructions.  
     Must include an instruction to identify the source language using ID \[\[99999999\]\].  
     The “{TargetLanguage}” text(s) in this prompt will be replaced with the fully resolved target language name.  
@@ -102,15 +119,19 @@ To ensure a responsive user experience, the application must print status inform
 1. Print Application Name/Version.  
 2. Parse Args \-\> Print Input Filename and Target Language.  
    (Print helpful error messages on error \-\> stop)  
-3. Load Config (uaist\_settings.json)  
+3. Load Config (uaist\_settings.toml)  
    (Print helpful error messages on error \-\> stop)  
-4. If uaist\_api\_keys.json exists, merge keys matching the Nick.  
+4. If uaist\_api\_keys.toml exists, merge keys matching the Nick.  
 5. Print Provider Name/Model.  
 6. Print helpful error messages if the api key is still missing (or the default dummy) \-\> stop  
 7. Parse SRT \-\> Print block count.  
-8. Load .srt.cache.json if it exists to resume.
+8. Load .<target>.cache (SRT-format) if it exists to resume.
 
-### **5.2. Glossary Generation (if \-m is used)**
+### **5.2. Glossary Generation (if \-m is used)** *(planned — not yet implemented)*
+
+> ⚠️ The steps below describe the intended glossary workflow. It is **not wired
+> up yet**: `--make-glossary` is accepted but ignored, and `{GlossaryPrompt}` is
+> substituted with an empty string.
 
 1. Extract **only the text content** from all subtitle blocks (strip IDs and Timestamps to save context window tokens).  
 2. **Safety Check:** If `GlossaryContextLimit` is defined in the provider settings, check the total character count. If it exceeds the limit, truncate the text and log a warning to the console.  
@@ -133,7 +154,7 @@ Iterate through the SRT blocks using the sliding window strategy.
 7. **Smart Recovery:** Match returned IDs to expected IDs. If a gap is found, stop the batch at the gap and retry the remaining blocks in the next iteration.  
 8. **Update UI:**  
 9. Display dynamic range: \[ Current..EndBatch / Total \].  
-10. Save progress to \[filename\].srt.cache.json.  
+10. Save progress to \[filename\].<target>.cache (SRT-format).  
 11. Wait RateLimitDelay.
 
 ## **6\. Output & Post-Processing**
@@ -179,13 +200,13 @@ example:
 
 * Save the final .srt file.  
   If the target filename already exists, the application automatically appends a counter (e.g., `movie.hun(2).srt`) to prevent overwriting.  
-* Delete the .srt.cache.json file.  
+* Delete the .<target>.cache (SRT-format) file.  
 * Print the detected source language and the final output path.  
-* If running in `--pluginmode`, update or create the `<media_basename>.uaist.state` JSON file to track completion.
+* In media / plugin mode, keep the extracted source track as `<media_basename>.<lang>.srt` or drop it (see §3.1). No state file is written: the output subtitle itself marks the job as done.
 
 ## **7\. CLI Usage**
 
-uaist.exe \<INPUT\_FILE\_PATH\> \[-w \<PROVIDER\_NICK\>\] \[-l \<TARGET\_LANGUAGE\>\] \[--debug\]
+uaist.exe \-i \<INPUT\> \[-t \<TARGET\_LANGUAGE\>\] \[-p \<PROVIDER\_NICK\>\] \[--retranslate\] \[--json\] \[--debug\]
 
 ### **7.1. CLI Arguments**
 
@@ -194,38 +215,51 @@ The following arguments are supported:
 
 | Argument | Short | Long | Description |
 | :---- | :---- | :---- | :---- |
-| **Input File** | (Positional) |  | Path to the source .srt file. |
-| **Provider** | \-w | \--with | Override default provider Nick (e.g., gemini, groq).(Searches against the `Nicks` list ) |
-| **Language** | \-l | \--lang | Override default target language code (e.g., hun, spa). First try to resolve the full language name by using the uaist\_custom\_languages.toml Then try to resolve via ISO 639-2 or ISO 639-1 (e.g., hu or hun \-\> Hungarian)  (use isolang crate)if not successful use the given language name without decoding it as {TargetLanguage} in the prompt. |
-| **Glossary** | \-m | \--makeglossary | Generates a .glossprompt file using the LLM before translation starts.Saves the result beside the input file. And then starts the translation using the just made glossary prompt. |
+| **Input** | \-i | \--input | Subtitle (.srt) **or media (.mkv/.mp4/…)** file, or a glob pattern. Required unless `--pluginmode` is used. A literal existing file bypasses globbing (paths with `[ ]` / `( )` work). When a glob matches media files, the `.srt` sidecars of those media and any non-subtitle files it also matches are skipped (the media jobs handle their subtitles). |
+| **Provider** | \-p | \--provider | Override default provider Nick (e.g., gemini, groq).(Searches against the `Nicks` list ) |
+| **Target** | \-t | \--target | Override default target language code (e.g., hun, spa). First try to resolve the full language name by using the uaist\_custom\_languages.toml Then try to resolve via ISO 639-2 or ISO 639-1 (e.g., hu or hun \-\> Hungarian)  (use isolang crate)if not successful use the given language name without decoding it as {TargetLanguage} in the prompt. |
+| **Glossary** |  | \--make-glossary | *(planned — currently a no-op.)* Generates a .glossprompt file using the LLM before translation starts.Saves the result beside the input file. And then starts the translation using the just made glossary prompt. |
 | **Debug** |  | \--debug | Saves raw prompts/responses to ./debug/. |
+
+**Two more flags:** `--retranslate` (alias `--force`) regenerates an existing
+target subtitle, overwriting it; `--json` prints a single `@@UAIST_JSON@@ {…}`
+result line (result, output path, provider, model, verified/claimed source
+language + method) for `uaiscan` to ingest.
+
+**Standalone media mode.** When `-i` points at a media file, uaist self-probes it
+(ffprobe), detects an existing target subtitle (internal text track or sibling
+`.srt`) and skips, otherwise runs the same selection + extraction + translation
+core used by plugin mode (see §7.2). Exit codes: `0` translated · `2` target
+already present · `3` no translatable source · `1` error. The ffprobe/ffmpeg
+paths and `PreferredSourceLanguages` / `ForcedSubDetectionThreshold` come from
+`uaist_settings.toml` (see [Configuration](Configuration.md)).
 
 ### **7.2. Plugin Mode Integration (Smart Core Architecture)**
 
-To support "Dumb Trigger" plugins (like Emby, Jellyfin, Plex), `uaist` supports a hidden CLI argument designed for automated, headless execution. This mode bypasses the standard file-by-file translation and instead manages the entire extraction, source selection, translation, and state-tracking lifecycle based on a single JSON instruction file provided by the media server plugin.
+To support "Dumb Trigger" plugins (like Emby, Jellyfin, Plex), `uaist` supports a hidden CLI argument designed for automated, headless execution. This mode bypasses the standard file-by-file translation and instead manages the entire extraction, source selection, translation and sidecar lifecycle based on a single JSON instruction file provided by the media server plugin.
 
 **CLI Argument:** `--pluginmode <PATH_TO_JSON>` *(Note: This argument is hidden from the standard `--help` output to keep the standalone CLI documentation clean.)*
 
 **Workflow in Plugin Mode:**
 
 1. **Parse Payload:** Reads the JSON file provided by the `--pluginmode` argument. This file contains media paths, FFmpeg executable paths, user language preferences, and a detailed list of available subtitle streams from the media server.  
-2. **State Verification:** Checks for the existence of `<media_basename>.uaist.state` in the media's directory.  
-   * If the requested target language is already marked as completed, `uaist` exits immediately (0).  
-   * If a `used_source_file` is already registered and exists, `uaist` skips extraction and uses it directly.  
+2. **Completion Check:** Old `<media_basename>.uaist.state` / `.uaist.source` files are converted first (see §3.1). Then:  
+   * If `<media_basename>.<target>.srt` already exists, `uaist` exits immediately (0), unless `--retranslate` is given. This file is the only record; no state file is read or written.  
+   * With `--retranslate`, that existing output is never used as the translation source.  
 3. **Extraction (if necessary):** Uses the provided FFmpeg path to extract all text-based subtitle streams (`subrip`, `ass`, `vtt`) into temporary `.srt` files (`<media_basename>.temp_<index>.srt`).  
 4. **Smart Filtering (Forced Subtitle Detection):** Calculates file sizes (as a proxy for character count) for all extracted/temporary `.srt` files. Using the JSON payload, it calculates the minimum required size: `Minimum Size = (duration_seconds / 60) * forced_sub_detection_threshold` Any `.srt` file whose size in bytes is strictly less than this calculated minimum is identified as a "forced" subtitle track and is discarded from the source pool.  
    If no subtitle tracks remains this way then discard this filtering and use all the files for the next step.  
 5. **Smart Filtering (2nd pass):** Calculates file sizes for all extracted/temporary `.srt` files. Files significantly smaller than the maximum size (e.g., \< 20%) are discarded as "forced" subtitles.  
 6. **Source Prioritization:** From the remaining "full" subtitles, selects the source language that best matches the `PreferredSourceLanguages` list provided in the JSON payload. Falls back to the largest file if no match is found.  
 7. **Translation & Preservation:**  
-   * Renames the selected temporary file to `<media_basename>.uaist.source`  (The file is already in .srt format but without .srt extension)  
+   * Renames the selected temporary file to the working name `<media_basename>.uaist.source` (already in .srt format, but not named `.srt`, so an interrupted run never leaves a stray subtitle behind). An external source is used in place.  
    * Deletes unused temporary files.  
    * Executes the standard translation loop on the source file.  
-8. **State Update:** Creates or updates the `<media_basename>.uaist.state` (formatted as JSON) to record the preserved source file, its detected language, and appends the new target language to the `completed_translations` array.
+8. **Source Sidecar:** Keeps the extracted source as `<media_basename>.<lang>.srt` (model-verified language, else the track tag), or drops it if its language is unknown, the name is taken, or an identical sidecar already exists. If the source turned out to be in the target language already, nothing is translated and the extracted track itself becomes `<media_basename>.<target>.srt`, so later runs skip it. No state file is written.
 
 *The `uaist` executable must return standard exit codes when running in `--pluginmode`:*
 
-* `Exit Code 0`: Success (Translation completed, OR the requested target language was already in the completed list). The plugin should refresh metadata.  
+* `Exit Code 0`: Success (Translation completed, OR a subtitle in the target language is already present). The plugin should refresh metadata.  
 * `Exit Code 1` (or \>0): Error (Invalid JSON, API failure, missing FFmpeg, etc.). The plugin should log the error and skip metadata refresh.
 
 ## **8\. Testing Requirements**
@@ -234,7 +268,8 @@ Codebase includes \#\[cfg(test)\] modules covering:
 
 * **SRT Parsing:** Handling of multiline text and \\r\\n.  
 * **LLM Response:** Correct extraction of \[\[ID\]\] text containing special characters (\#, numbers).  
-* **Config Merging:** Correct overriding of API keys.
+* **Config Merging:** Correct overriding of API keys.  
+* **Media Sidecars:** Sidecar language codes, keeping / dropping the extracted source, and converting legacy `.uaist.state` files.
 
 ## 
 
@@ -251,11 +286,13 @@ DefaultTargetLanguage \= "hun"
 \[\[ApiConfigs\]\]  
 Nicks \= \["gemini", "gemini1"\]  
 Provider \= "Gemini"  
-Endpoint \= "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"  
-Model \= "gemini-2.5-flash"  
+Endpoint \= "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent"  
+Model \= "gemini-3.5-flash"  
 BatchSize \= 200  
 WindowOverlap \= 10  
-RateLimitDelay \= 7000
+RateLimitDelay \= 7000  
+Fallbacks \= \["geminilite", "groq"\]  \# auto-fallback when exhausted  
+StickyFallback \= true
 
 \# You can use standard python-style multi-line strings\!  
 MakeGlossaryPrompt \= '''  
@@ -356,17 +393,11 @@ srb \= "Serbian"
   \]  
 }
 
-### **Inception.2010.1080p.uaist.state**
+### **Files in the movie folder after a run**
 
-(This is created and updated by this uaist.exe in the movie folder)
+(With the payload above, the internal English track is preferred, extracted, translated and kept. There is no state file.)
 
-{  
-  "used\_source\_file": "C:\\\\Media\\\\Movies\\\\Inception (2010)\\\\Inception.2010.1080p.uaist.source",  
-  "detected\_source\_language": "French",  
-  "completed\_translations": \[  
-    \[ "hun",   
-    "C:\\\\Media\\\\Movies\\\\Inception (2010)\\\\Inception.2010.1080p.hun.srt"\],  
-    \[ "spa",   
-    "C:\\\\Media\\\\Movies\\\\Inception (2010)\\\\Inception.2010.1080p.spa.srt"\]  
-  \]  
-}  
+Inception.2010.1080p.mkv  
+Inception.2010.1080p.fre.srt ← pre-existing external subtitle, untouched  
+Inception.2010.1080p.eng.srt ← the extracted source track, kept as a regular subtitle  
+Inception.2010.1080p.hun.srt ← the translation (its presence marks the job as done)

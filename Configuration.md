@@ -1,86 +1,93 @@
-# **Configuration Guide**
+# Configuration Guide
 
-**uaist** is configured using TOML files located in the same directory as the executable.
+**uaist** is configured with TOML files located in the **same directory as the
+executable** (`uaist.exe`). The build copies the working `uaist_settings.toml`
+into `dist/` and `target/release/`.
 
-## **1\. Global Settings (uaist\_settings.toml)**
+## 1. Global settings (`uaist_settings.toml`)
 
-This is the main configuration file. It controls default behaviors and defines the AI provider profiles.
+### Global fields
 
-### **Global Fields**
+| Field | Description | Example |
+| --- | --- | --- |
+| `DefaultProviderNick` | Provider profile used when `-p` is not given. If its key is missing, the chain falls through to the first available provider. | `"mistral"` |
+| `DefaultTargetLanguage` | Target language used when `-t` is not given. | `"hun"` |
 
-| Field | Description | Default Example |
-| :---- | :---- | :---- |
-| DefaultProviderNick | The provider profile to use if \-w is not specified. | "gemini" |
-| DefaultTargetLanguage | The target language code if \-l is not specified. | "hun" |
+### Media handling (optional — for `.mkv`/`.mp4` input + plugin mode)
 
-### **API Config Blocks (\[\[ApiConfigs\]\])**
+| Field | Description | Default |
+| --- | --- | --- |
+| `FfprobePath` | ffprobe binary used to probe media. | `"ffprobe"` (PATH) |
+| `FfmpegPath` | ffmpeg binary used to extract subtitle tracks. | `"ffmpeg"` (PATH) |
+| `PreferredSourceLanguages` | Source languages to prefer, most-preferred first. | `[]` |
+| `ForcedSubDetectionThreshold` | Min SRT bytes-per-minute; smaller tracks are treated as "forced" and skipped. | `80` |
 
-You can define multiple provider profiles.
+### Provider profiles (`[[ApiConfigs]]`)
+
+Define one block per profile. **Required** fields: `Nicks`, `Provider`,
+`Endpoint`, `Model`, `BatchSize`, `WindowOverlap`, `RateLimitDelay`,
+`TranslationPrompt`.
 
 | Field | Type | Description |
-| :---- | :---- | :---- |
-| Nicks | List\<String\> | A list of identifiers for this profile (e.g., \["gemini", "gemini-1"\]). |
-| Provider | String | The API logic to use. Supported: "Gemini", "Groq", "OpenAI". |
-| Endpoint | String | The full HTTP API URL. |
-| Model | String | The model name parameter sent to the API. |
-| BatchSize | Integer | Number of subtitle blocks to send in one request. |
-| WindowOverlap | Integer | Number of previous blocks to include for context. |
-| RateLimitDelay | Integer | Milliseconds to wait between requests (to avoid 429 errors). |
-| GlossaryContextLimit | Integer | *(Optional)* Max characters to read for glossary generation. Useful for low-context models. |
+| --- | --- | --- |
+| `Nicks` | `[String]` | Identifiers for this profile, e.g. `["gemini", "gemini1"]`. Each nick needs a matching key in `uaist_api_keys.toml`. |
+| `Provider` | String | API standard: `"Gemini"`, `"Groq"`, or `"OpenAI"`. Any OpenAI-compatible `/chat/completions` service uses `"OpenAI"`. |
+| `Endpoint` | String | Full HTTP API URL. |
+| `Model` | String | Model id sent to the API (ignored by `"Gemini"`, which encodes the model in the endpoint). |
+| `BatchSize` | Integer | New subtitle blocks per request. |
+| `WindowOverlap` | Integer | Previous blocks sent as context. |
+| `RateLimitDelay` | Integer | Milliseconds between requests (avoids 429s). |
+| `TranslationMaxRetries` | Integer? | Retries on a batch before falling back (default 3). |
+| `TranslationRetryDelay` | Integer? | Milliseconds between those retries (default 5000). |
+| `Fallbacks` | `[String]`? | Other provider nicks to try when this one is exhausted (quota/429/5xx/incomplete). Only the active provider's list is used. |
+| `StickyFallback` | Bool? | `true` (default): once fallen back, stay there for the rest of the file. `false`: retry this provider first on every new batch. |
+| `TranslationPrompt` | String | System prompt. Must instruct the model to emit the source language as `[[99999999]] LANGUAGE`. `{TargetLanguage}` and `{GlossaryPrompt}` are substituted (`{GlossaryPrompt}` → empty for now). |
+| `MakeGlossaryPrompt` | String? | **Reserved — not yet implemented.** |
+| `GlossaryContextLimit` | Integer? | **Reserved — not yet implemented.** |
 
-### **Example uaist\_settings.toml**
+### Bundled providers (June 2026)
 
-DefaultProviderNick \= "gemini"  
-DefaultTargetLanguage \= "hun"
+All of these are free-tier; OpenAI-compatible ones drop in with `Provider = "OpenAI"`.
 
-\# \--- Google Gemini Profile \---  
-\[\[ApiConfigs\]\]  
-Nicks \= \["gemini", "gemini-backup"\]  
-Provider \= "Gemini"  
-Endpoint \= "\[https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent\](https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent)"  
-Model \= "gemini-2.5-flash"  
-BatchSize \= 200  
-WindowOverlap \= 10  
-RateLimitDelay \= 4000  
-GlossaryContextLimit \= 1000000
+| Nick | Provider | Model | Notes |
+| --- | --- | --- | --- |
+| `mistral` | OpenAI | `mistral-large-latest` | **Default.** Best quality; ~1B tokens/month but low RPM (tuned slow). |
+| `gemini` / `gemini1` | Gemini | `gemini-3.5-flash` | Latest free Flash. |
+| `geminilite` | Gemini | `gemini-3.1-flash-lite` | Faster, higher daily quota. |
+| `cerebras` | OpenAI | `llama-3.3-70b` | ~1M tokens/day, very fast; ~8K context → small `BatchSize`. |
+| `openrouter` | OpenAI | `openrouter/free` | Auto-routes to an available free model. |
+| `groq` | Groq | `llama-3.3-70b-versatile` | Fast Llama. |
 
-\# Prompts are defined using multi-line strings  
-TranslationPrompt \= '''  
-You are a professional subtitler. Translate to {TargetLanguage}.  
-{GlossaryPrompt}  
-Output format: \[\[ID\]\] Translated Text  
-The first line should be the: \[\[99999999\]\] English name of the source language.  
-'''  
-MakeGlossaryPrompt \= "Analyze the text and identify proper nouns..."
+The default chain is `mistral → gemini → geminilite → cerebras → openrouter → groq`;
+providers without a key are skipped silently.
 
-\# \--- Groq Profile \---  
-\[\[ApiConfigs\]\]  
-Nicks \= \["groq"\]  
-Provider \= "Groq"  
-Endpoint \= "\[https://api.groq.com/openai/v1/chat/completions\](https://api.groq.com/openai/v1/chat/completions)"  
-Model \= "llama-3.3-70b-versatile"  
-BatchSize \= 40  
-WindowOverlap \= 4  
-RateLimitDelay \= 500  
-GlossaryContextLimit \= 200000
+## 2. API keys (`uaist_api_keys.toml`)
 
-## **2\. API Keys (uaist\_api\_keys.toml)**
+Maps each **Nick** to its secret key. **Git-ignored — never commit it.** A Google
+AI Studio key works for any Gemini model, so it can be reused for the Flash and
+Flash-Lite nicks.
 
-This file maps your **Nicks** to your secret **API Keys**.
+```toml
+gemini      = "AIzaSy_YOUR_GOOGLE_KEY"
+gemini1     = "AIzaSy_YOUR_BACKUP_KEY"
+geminilite  = "AIzaSy_YOUR_GOOGLE_KEY"
+geminilite1 = "AIzaSy_YOUR_BACKUP_KEY"
+groq        = "gsk_YOUR_GROQ_KEY"
+# Paste these to activate the optional fallbacks (until then they're skipped):
+# cerebras   = "csk-..."        # https://cloud.cerebras.ai
+# openrouter = "sk-or-v1-..."   # https://openrouter.ai/keys
+# mistral    = "..."            # https://console.mistral.ai
+```
 
-* **Security Warning:** Never share or commit this file to version control.
+See `uaist_api_keys.SAMPLE.toml` for the committed template.
 
-\# Map nicks to keys  
-gemini        \= "AIzaSy\_YOUR\_GOOGLE\_KEY"  
-gemini-backup \= "AIzaSy\_YOUR\_BACKUP\_KEY"  
-groq          \= "gsk\_YOUR\_GROQ\_KEY"
+## 3. Custom languages (`uaist_custom_languages.toml`)
 
-## **3\. Custom Languages (uaist\_custom\_languages.toml)**
+*(Optional)* Maps short codes to full names for the filename-fixing / language
+resolution feature. Lookup is case-insensitive.
 
-*(Optional)* This file allows you to map short codes to full language names for the file renaming feature.
-
-* **Format:** code \= "Full Name" (Case-insensitive)
-
-kln  \= "Klingon"  
-magy \= "Magyar"  
-srb  \= "Serbian"  
+```toml
+kln  = "Klingon"
+magy = "Magyar"
+srb  = "Serbian"
+```

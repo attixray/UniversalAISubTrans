@@ -1,87 +1,164 @@
-# **User Manual & Usage Guide**
+# User Manual & Usage Guide
 
-**Universal AI Subtitle Translator (uaist)** is a CLI tool designed for automation and reliability. This guide covers basic commands, advanced workflows, and troubleshooting.
+**Universal AI Subtitle Translator (uaist)** is a CLI tool for automated, reliable
+subtitle translation. This guide covers the command-line interface, common
+workflows, and troubleshooting.
 
-## **🧱 Basic Syntax**
+## 🧱 Basic syntax
 
-uaist \[INPUT\_FILE\] \[OPTIONS\]
+```
+uaist -i <INPUT> [-t <LANG>] [-p <PROVIDER>] [OPTIONS]
+```
 
-### **Arguments & Flags**
+The input is given with `-i` (it is **not** positional). `<INPUT>` may be an
+`.srt` file, a media file (`.mkv`, `.mp4`, …), or a glob pattern.
 
-| **Argument** | **Flag** | **Description** |
+### Arguments & flags
 
-| **Input File** | *(Positional)* | The path to the .srt file to translate. |
+| Flag | Description |
+| --- | --- |
+| `-i, --input <INPUT>` | Subtitle/media file or glob pattern (Standalone mode). **Required** unless `--pluginmode` is used. |
+| `-t, --target <LANG>` | Target language (e.g. `hun` or `Hungarian`). Defaults to `DefaultTargetLanguage` in the config. |
+| `-p, --provider <NICK>` | Provider nick from `uaist_settings.toml`. Defaults to `DefaultProviderNick`. |
+| `--retranslate` (alias `--force`) | Re-translate even if a target subtitle already exists, overwriting it. |
+| `--json` | Print a machine-readable `@@UAIST_JSON@@ {…}` result line (consumed by `uaiscan`). |
+| `--debug` | Save raw LLM prompts/responses to `./debug/`. |
+| `--make-glossary` | **Reserved — not yet implemented** (currently a no-op; see note below). |
+| `--pluginmode <JSON>` | Headless plugin mode for media servers (see Specification §7.2). |
 
-| **Provider** | \-w, \--with | Use a specific provider **Nick** defined in your settings (e.g., \-w groq). |
+## 🚀 Common workflows
 
-| **Language** | \-l, \--lang | Target language code (e.g., \-l hun, \-l spa). Defaults to settings. |
+### 1. Translate a subtitle file
 
-| **Glossary** | \-m, \--makeglossary | Generates a glossary of proper names *before* translation to prevent errors. |
+Uses the default provider and target language from `uaist_settings.toml`:
 
-| **Debug** | \--debug | Saves raw LLM prompts and responses to a ./debug/ folder. |
+```sh
+uaist -i "movies/Dune.Part.Two.eng.srt"
+```
 
-## **🚀 Common Workflows**
+The source language is auto-detected, and the output is intelligently renamed
+(e.g. `Dune.Part.Two.eng.srt` → `Dune.Part.Two.hun.srt`).
 
-### **1\. The Standard Translation**
+### 2. Translate straight from a media file
 
-Uses the default provider (defined in uaist\_settings.toml) and default target language.
+Point `uaist` at a video; it probes the file with `ffprobe`, skips if the target
+language is already present, picks the best source subtitle (internal track or
+sibling `.srt`), extracts it with `ffmpeg`, and translates:
 
-uaist "movies/Dune.Part.Two.srt"
+```sh
+uaist -i "Movies/Inception (2010)/Inception.2010.1080p.mkv" -t hun
+```
 
-### **2\. Changing the Provider**
+Afterwards the folder holds the translation (`Inception.2010.1080p.hun.srt`) and,
+if the source was an internal track, that track as a regular subtitle named by its
+language (`Inception.2010.1080p.eng.srt`). Nothing else is left behind — see
+[Files next to the media](#files-next-to-the-media).
 
-You can switch between different AI models by using the Nicks you defined in your settings.
+A glob can cover a whole season: `uaist -i "the.*" -t hun`. When the pattern also
+catches the files next to the videos (their `.srt` subtitles, `.nfo`, …), only the
+videos are processed — each video's job already takes its subtitles into account,
+so re-running the same command never re-translates them.
 
-\# Use the 'groq' profile (Llama 3\)  
-uaist "movie.srt" \-w groq
+**Media-mode exit codes** (handy for scripting / `uaiscan`):
+`0` translated · `2` target already present · `3` no translatable source · `1` error.
 
-\# Use the 'gemini-backup' profile  
-uaist "movie.srt" \-w gemini-backup
+### 3. Pick a specific provider
 
-### **3\. Translation with Glossary (Recommended for Fiction)**
+```sh
+uaist -i "movie.srt" -p cerebras      # fast, big daily quota
+uaist -i "movie.srt" -p mistral       # best quality (the default)
+```
 
-For Sci-Fi, Fantasy, or Anime, proper nouns (names, places) are often mistranslated. The \-m flag fixes this by scanning the file first.
+If the chosen provider runs into quota/rate limits, uaist automatically falls
+back through the provider chain (see [Configuration](Configuration.md)).
 
-uaist "Frieren.srt" \-m \-l hun
+### 4. Replace a low-quality translation (`--retranslate`)
 
-**What happens:**
+If a model produced a poor subtitle, regenerate it with a better one. This
+overwrites the existing output; the old output is never fed back as the source:
 
-1. **Analysis:** The AI scans the *entire* subtitle file to extract names (e.g., "Frieren", "Himmel", "Stark").  
-2. **Generation:** Creates a Frieren.glossprompt file containing "Do not translate: ..." instructions.  
-3. **Translation:** Automatically starts the translation, feeding that glossary into the prompt.
+```sh
+uaist -i "Inception.2010.1080p.mkv" -t hun --retranslate -p mistral
+```
 
-### **4\. Debugging & Transparency**
+### 5. Debugging & transparency
 
-If a translation fails or produces gibberish, use the debug flag to see exactly what is being sent to the AI.
+```sh
+uaist -i "bad_result.srt" --debug
+```
 
-uaist "bad\_result.srt" \--debug
+* Check `./debug/batch_<N>_prompt.txt` — was the text sent correctly?
+* Check `./debug/batch_<N>_response.txt` — did the model refuse or stop early?
 
-* **Check:** ./debug/batch\_0\_prompt.txt (Did we send the text correctly?)  
-* **Check:** ./debug/batch\_0\_response.txt (Did the AI refuse to answer?)
+## 🧠 Advanced behavior
 
-## **🧠 Advanced Features**
+### Smart resume
 
-### **Smart Resume**
+If a run crashes, your connection drops, or you press Ctrl+C:
 
-If the translation crashes, your internet disconnects, or you hit Ctrl+C:
+1. **Don't delete** the `<name>.<target>.cache` file written next to the input
+   (e.g. `movie.eng.hun.cache`). It is a plain SRT-format cache, not JSON. In
+   media mode the extracted track waits beside it as `<name>.uaist.source`.
+2. **Re-run the exact same command.**
+3. uaist detects the cache and resumes from the last completed batch.
 
-1. **Don't Panic:** Do not delete the .srt.cache.json file created next to your video.  
-2. **Retry:** Run the **exact same command** again.  
-3. **Resume:** The tool detects the cache and resumes from the last successful block (e.g., Block 450 of 1200).
+The cache is deleted automatically once the translation finishes successfully.
 
-### **Intelligent Filename Fixing**
+### Provider auto-fallback
 
-The tool automatically detects the **Source Language** of the subtitles to fix the output filename.
+Each provider can declare a `Fallbacks` list. When the active provider exhausts
+its retries on a batch (quota / 429 / 5xx / incomplete output), uaist switches to
+the next provider and keeps going. A preferred-but-keyless provider (e.g. one you
+haven't added a key for yet) is skipped automatically. See
+[Configuration](Configuration.md) for `Fallbacks` / `StickyFallback`.
 
-* **Scenario:** You have a file named Movie.Ger.srt (German source).  
-* **Command:** uaist Movie.Ger.srt \-l eng  
-* **Result:** The tool detects the source is German, removes .Ger, and creates Movie.eng.srt (instead of Movie.Ger.eng.srt).  
-* **Note:** This works for common bibliographic codes (ger, fre, chi, etc.).
+### "Source already in target language" skip
 
-### **Context Limits (Groq / Llama)**
+In media/plugin mode, if the chosen source subtitle is already in the target
+language (verified by the model on the first batch), uaist stops and reports it as
+already present — so an untagged sub that happens to be Hungarian doesn't get
+pointlessly "translated" Hungarian→Hungarian. If that source was an internal
+track, it is saved as the target subtitle (`<name>.hun.srt`), so the next run skips
+the video without asking the model again. (An external `.srt` is left untouched,
+so a later run checks it again.)
 
-If you see errors like "Context Window Exceeded" when using \-m (Glossary) with smaller models:
+### Files next to the media
 
-1. Open uaist\_settings.toml.  
-2. Find your provider block (e.g., \[\[ApiConfigs\]\] for Groq).  
-3. Add/Edit the limit: GlossaryContextLimit \= 100000 (approx 25k tokens).
+Media mode leaves only regular subtitles next to the video:
+
+| File | What it is |
+| --- | --- |
+| `<name>.<target>.srt` | The translation. Its presence means "done": later runs skip the video (use `--retranslate` to redo it). |
+| `<name>.<lang>.srt` | The extracted internal source track, kept as a normal subtitle and named by its language as verified by the model (e.g. `eng`, `jpn`, `ger`). Not kept if the language is unknown, the name is taken, or an identical file already exists. |
+
+uaist keeps no state or database files. The provider, model and source language
+of each translation are printed and reported via `--json` (which `uaiscan` stores
+in its catalog). While a run is in progress you may also see `<name>.uaist.source`
+and `<name>.uaist.<target>.cache` — the working copy and the resume cache. Both
+are removed when the translation finishes.
+
+**Upgrading from an older version:** older versions left `<name>.uaist.state` and
+`<name>.uaist.source` files behind. Run uaist over the same videos again (e.g.
+`uaist -i "*.mkv" -t hun`): each old pair is converted — the source becomes
+`<name>.<lang>.srt` and the state file is deleted — and videos that already have
+their translation are skipped without any API call.
+
+### Intelligent filename fixing
+
+When translating an `.srt`, uaist detects the **source** language and rewrites
+the output name accordingly:
+
+* **Input:** `Movie.Ger.srt`, command `uaist -i Movie.Ger.srt -t eng`
+* **Result:** detects German, removes `.Ger`, writes `Movie.eng.srt`
+  (not `Movie.Ger.eng.srt`).
+
+Works for common bibliographic codes (`ger`, `fre`, `chi`, …). If the output name
+already exists it auto-increments (`Movie.hun (1).srt`) instead of overwriting.
+
+### Note on the glossary flag
+
+`--make-glossary` and the `MakeGlossaryPrompt` / `GlossaryContextLimit` settings
+are **placeholders for a planned feature** and currently have **no effect** — the
+`{GlossaryPrompt}` placeholder in the translation prompt is replaced with an empty
+string. They are kept for forward compatibility; don't rely on glossary behavior
+yet.

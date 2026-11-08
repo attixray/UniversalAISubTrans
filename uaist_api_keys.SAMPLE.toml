@@ -7,3 +7,9 @@ geminilite  = "YOUR_GEMINI_KEY_HERE"
 geminilite1 = "YOUR_BACKUP_KEY_HERE"
 # Get your API key here: https://console.groq.com/keys
 groq     = "YOUR_GROQ_KEY_HERE"
+# Cerebras (free ~1M tokens/day, no card): https://cloud.cerebras.ai
+cerebras = "YOUR_CEREBRAS_KEY_HERE"
+# OpenRouter (free, many models, 1 key): https://openrouter.ai/keys
+openrouter = "YOUR_OPENROUTER_KEY_HERE"
+# Mistral (free ~1B tokens/month, best quality — the default provider): https://console.mistral.ai
+mistral = "YOUR_MISTRAL_KEY_HERE"

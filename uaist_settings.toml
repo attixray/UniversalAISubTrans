@@ -1,4 +1,6 @@
-DefaultProviderNick = "gemini"
+# Default provider. Mistral (large) is preferred for quality; if its key is not
+# yet present the chain falls through to the free providers automatically.
+DefaultProviderNick = "mistral"
 DefaultTargetLanguage = "hun"
 
 # --- Media files (standalone .mkv/.mp4 input + plugin mode) -------------------
@@ -37,7 +39,7 @@ TranslationRetryDelay = 10000
 # If this provider runs out of retries on a batch (quota / 429 / 5xx),
 # automatically switch to these providers in order. Each must exist below
 # and have a key in uaist_api_keys.toml.
-Fallbacks = ["geminilite", "groq"]
+Fallbacks = ["mistral", "geminilite", "cerebras", "openrouter", "groq"]
 # true  = once we fall back, stay on the new provider for the rest of the file.
 # false = retry this primary provider first on every new batch.
 StickyFallback = true
@@ -80,7 +82,7 @@ GlossaryRetryDelay = 5000
 TranslationMaxRetries = 3
 TranslationRetryDelay = 10000
 # When run as the primary provider, fall back to these:
-Fallbacks = ["gemini", "groq"]
+Fallbacks = ["mistral", "gemini", "cerebras", "openrouter", "groq"]
 StickyFallback = true
 
 MakeGlossaryPrompt = '''
@@ -126,6 +128,87 @@ Return a system instruction that strictly forbids translating these terms (and n
 Format:
 DO NOT TRANSLATE THE FOLLOWING TERMS: Term1, Term2, Term3.
 '''
+TranslationPrompt = '''
+You are a professional subtitler.
+Translate the following subtitles to {TargetLanguage}.
+{GlossaryPrompt}\nOutput format: [[ID]] Translated Text.
+IMPORTANT: start your answer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
+Then continue with the translated output ([[ID]] Translated Text). Do NOT add anything else!
+'''
+
+# --- Provider 4: Cerebras (free, OpenAI-compatible, ~1M tokens/day) ---
+# Huge daily quota + very fast inference — great for large subtitle files.
+# Get a free key (no card): https://cloud.cerebras.ai
+# NOTE: the free tier has an ~8192-token context window, so BatchSize is kept
+#       small here. Verify the exact model slug in the Cerebras dashboard/docs.
+[[ApiConfigs]]
+Nicks = ["cerebras"]
+Provider = "OpenAI"
+Endpoint = "https://api.cerebras.ai/v1/chat/completions"
+Model = "llama-3.3-70b"
+BatchSize = 60
+WindowOverlap = 4
+RateLimitDelay = 2500
+TranslationMaxRetries = 3
+TranslationRetryDelay = 8000
+Fallbacks = ["mistral", "openrouter", "gemini", "groq"]
+StickyFallback = true
+TranslationPrompt = '''
+You are a professional subtitler.
+Translate the following subtitles to {TargetLanguage}.
+{GlossaryPrompt}\nOutput format: [[ID]] Translated Text.
+IMPORTANT: start your answer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
+Then continue with the translated output ([[ID]] Translated Text). Do NOT add anything else!
+'''
+
+# --- Provider 5: OpenRouter (free, OpenAI-compatible, many models, 1 key) ---
+# "openrouter/free" auto-routes to whichever free model is available, so it keeps
+# working even when individual free models are retired. ~20 req/min on the free tier.
+# Get a free key: https://openrouter.ai/keys
+# Tip: you can pin a specific free model instead, e.g. "deepseek/deepseek-chat-v3:free".
+[[ApiConfigs]]
+Nicks = ["openrouter"]
+Provider = "OpenAI"
+Endpoint = "https://openrouter.ai/api/v1/chat/completions"
+Model = "openrouter/free"
+BatchSize = 100
+WindowOverlap = 8
+RateLimitDelay = 3500
+TranslationMaxRetries = 3
+TranslationRetryDelay = 10000
+Fallbacks = ["mistral", "cerebras", "gemini", "groq"]
+StickyFallback = true
+TranslationPrompt = '''
+You are a professional subtitler.
+Translate the following subtitles to {TargetLanguage}.
+{GlossaryPrompt}\nOutput format: [[ID]] Translated Text.
+IMPORTANT: start your answer with [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: '[[99999999]] Korean')
+Then continue with the translated output ([[ID]] Translated Text). Do NOT add anything else!
+'''
+
+# --- Provider 6: Mistral Large (free Experiment tier, best quality, slow) -----
+# Default provider: strong multilingual quality (good for Hungarian), ~1B tokens
+# /month free — effectively unlimited for subtitles. The catch is a LOW per-minute
+# rate limit, so this is tuned for quality + low volume (a few films/day), not bulk.
+# Get a free key: https://console.mistral.ai  (Settings -> Privacy to opt out of training)
+[[ApiConfigs]]
+Nicks = ["mistral"]
+Provider = "OpenAI"
+Endpoint = "https://api.mistral.ai/v1/chat/completions"
+Model = "mistral-large-latest"
+BatchSize = 200
+WindowOverlap = 10
+# Free-tier RPM is low and account-specific (~2 req/min .. ~1 req/sec). 30s spacing
+# avoids 429s so quality stays consistent. If your Admin Console shows higher limits,
+# lower this. Even if it does hit a limit, the chain falls back for that batch.
+RateLimitDelay = 30000
+# Patient retries on Mistral before giving up the batch (quality > speed).
+TranslationMaxRetries = 4
+TranslationRetryDelay = 20000
+# false = retry Mistral first on every batch, so a transient rate-limit only costs
+# one batch instead of abandoning the quality model for the rest of the file.
+StickyFallback = false
+Fallbacks = ["gemini", "geminilite", "cerebras", "openrouter", "groq"]
 TranslationPrompt = '''
 You are a professional subtitler.
 Translate the following subtitles to {TargetLanguage}.

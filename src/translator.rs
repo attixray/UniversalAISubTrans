@@ -8,22 +8,67 @@ use reqwest::Client;
 use std::fs;
 
 use crate::config::{AppConfig, ApiConfig};
-use crate::srt::{SrtFile, SubtitleBlock, parse_response};
+use crate::srt::{SrtFile, SrtEncoding, SubtitleBlock, parse_response};
 use crate::lang;
 use crate::llm;
 
+/// Look up a provider's config entry by nickname (no key required).
+fn find_provider_cfg<'a>(config: &'a AppConfig, nick: &str) -> Result<&'a ApiConfig> {
+    config.api_configs.iter()
+        .find(|c| c.nicks.iter().any(|n| n == nick))
+        .with_context(|| format!("Provider nick '{}' not found in configuration.", nick))
+}
+
 /// Resolve a provider nickname to its config + API key.
 fn resolve_provider<'a>(config: &'a AppConfig, nick: &str) -> Result<(&'a ApiConfig, &'a String)> {
-    let cfg = config.api_configs.iter()
-        .find(|c| c.nicks.iter().any(|n| n == nick))
-        .with_context(|| format!("Provider nick '{}' not found in configuration.", nick))?;
+    let cfg = find_provider_cfg(config, nick)?;
     let key = config.api_keys.get(nick)
         .with_context(|| format!("API key missing for provider '{}'. Add it to uaist_api_keys.toml.", nick))?;
     Ok((cfg, key))
 }
 
+/// Details of a finished translation: what was detected and what produced it.
+pub struct CompletionInfo {
+    /// Source language as detected by the model (the `[[99999999]]` line).
+    pub detected_source: Option<String>,
+    /// Provider nick that actually produced the (final) output.
+    pub provider_nick: Option<String>,
+    /// Model id of that provider.
+    pub model: Option<String>,
+}
+
+/// Outcome of a translation run.
+pub enum TranslationOutcome {
+    /// Completed and written to disk.
+    Completed(CompletionInfo),
+    /// The source was already in the target language; nothing was written.
+    SourceIsTarget,
+}
+
+/// True if the LLM-detected source language is effectively the same as the target
+/// (handles name<->code variants, e.g. "Hungarian" vs "hun" vs "hu").
+fn language_matches_target(detected: &str, target: &str) -> bool {
+    let codes = |s: &str| -> HashSet<String> {
+        let mut set: HashSet<String> = lang::get_possible_codes(s)
+            .into_iter()
+            .map(|c| c.to_lowercase())
+            .collect();
+        // Resolve names<->codes both ways (e.g. "hun" -> "Hungarian" -> hun/hu).
+        for c in lang::get_possible_codes(&lang::resolve_language(s)) {
+            set.insert(c.to_lowercase());
+        }
+        set.insert(s.trim().to_lowercase());
+        set
+    };
+    let detected_codes = codes(detected);
+    codes(target).iter().any(|t| detected_codes.contains(t))
+}
+
 /// Spec Section 5: Core Translation Logic
 /// Core translation loop featuring the Sliding Window mechanism and Resume Cache.
+/// When `skip_if_source_is_target` is set, the run aborts (without writing output)
+/// as soon as the model reports a source language equal to the target.
+#[allow(clippy::too_many_arguments)] // cohesive translation params; a struct adds more noise than it removes
 pub async fn translate_srt(
     input_path: &Path,
     output_path_override: Option<PathBuf>,
@@ -31,39 +76,61 @@ pub async fn translate_srt(
     config: &AppConfig,
     provider_nick: &str,
     _make_glossary: bool, // Passed from CLI, can be expanded later
+    skip_if_source_is_target: bool,
     debug: bool
-) -> Result<Option<String>> {
-    
-    // Build the provider chain: the primary provider followed by its configured
-    // fallbacks (deduplicated; any unresolvable fallback is skipped with a note).
-    let (primary_cfg, primary_key) = resolve_provider(config, provider_nick)?;
-    let mut chain: Vec<(String, &ApiConfig, &String)> =
-        vec![(provider_nick.to_string(), primary_cfg, primary_key)];
-    let mut seen: HashSet<String> = HashSet::new();
-    seen.insert(provider_nick.to_string());
+) -> Result<TranslationOutcome> {
 
-    if let Some(fallbacks) = &primary_cfg.fallbacks {
-        for fb in fallbacks {
-            if !seen.insert(fb.clone()) {
-                continue;
-            }
-            match resolve_provider(config, fb) {
-                Ok((cfg, key)) => chain.push((fb.clone(), cfg, key)),
-                Err(e) => println!("Note: skipping fallback provider '{}': {}", fb, e),
+    // Ordered list of provider nicks to try: the requested/default one first,
+    // then its configured fallbacks. The requested provider's config must exist,
+    // but it need not have a key — a preferred-but-keyless provider (e.g. one you
+    // intend to add later) is skipped gracefully so the run still proceeds.
+    let requested_cfg = find_provider_cfg(config, provider_nick)?;
+    let mut order: Vec<String> = vec![provider_nick.to_string()];
+    if let Some(fallbacks) = &requested_cfg.fallbacks {
+        order.extend(fallbacks.iter().cloned());
+    }
+
+    // Resolve each to (config, key); keep only those that have a key. The first
+    // survivor becomes the effective primary.
+    let mut chain: Vec<(String, &ApiConfig, &String)> = Vec::new();
+    let mut display_names: Vec<String> = Vec::new(); // Új lista a kiíráshoz
+    let mut seen: HashSet<String> = HashSet::new();
+    
+    for nick in &order {
+        if !seen.insert(nick.clone()) {
+            continue;
+        }
+        match resolve_provider(config, nick) {
+            Ok((cfg, key)) => {
+                chain.push((nick.clone(), cfg, key));
+                display_names.push(nick.clone()); // Sikeres betöltés: normál név
+            },
+            Err(e) => {
+                display_names.push(format!("({})", nick)); // Nincs kulcs: zárójeles név
+                if debug {
+                    println!("Note: skipping provider '{}': {}", nick, e);
+                }
             }
         }
     }
 
-    if chain.len() > 1 {
-        let names: Vec<&str> = chain.iter().map(|(n, _, _)| n.as_str()).collect();
-        println!("Provider chain: {}", names.join(" -> "));
+    if chain.is_empty() {
+        bail!(
+            "No usable provider: none of [{}] has an API key in uaist_api_keys.toml.",
+            order.join(", ")
+        );
     }
 
-    // Windowing parameters come from the primary provider so the sliding window
-    // stays consistent for the whole file even if we fall back mid-way.
-    let batch_size = primary_cfg.batch_size;
-    let overlap = primary_cfg.window_overlap;
-    let sticky = primary_cfg.sticky_fallback.unwrap_or(true);
+    // A display_names listát használjuk a kiíráshoz
+    if display_names.len() > 1 || chain[0].0 != provider_nick {
+        println!("Provider chain: {}", display_names.join(" -> "));
+    }
+
+    // Windowing parameters come from the effective primary (chain[0]) so the
+    // sliding window stays consistent for the whole file even if we fall back.
+    let batch_size = chain[0].1.batch_size;
+    let overlap = chain[0].1.window_overlap;
+    let sticky = chain[0].1.sticky_fallback.unwrap_or(true);
 
     // Shared HTTP client (connection pooling + a sane per-request timeout).
     let client = Client::builder()
@@ -72,6 +139,7 @@ pub async fn translate_srt(
         .context("Failed to build HTTP client")?;
 
     let srt_file = SrtFile::parse(input_path)?;
+    let source_encoding = srt_file.encoding;
     let total_blocks = srt_file.blocks.len();
     if total_blocks == 0 {
         bail!("No subtitle blocks found in file.");
@@ -233,14 +301,32 @@ pub async fn translate_srt(
                 });
             }
         }
-        let cache_file = SrtFile { blocks: cache_blocks };
+        let cache_file = SrtFile { blocks: cache_blocks, encoding: SrtEncoding::Utf8 };
         cache_file.save(&cache_path)?;
+
+        // Early exit: if the source is already in the target language there is
+        // nothing to translate. Decide as soon as the model reports a language
+        // (typically the very first batch) so we don't burn the whole file.
+        if skip_if_source_is_target {
+            if let Some((detected, _)) = language_votes.iter().max_by_key(|(_, v)| **v) {
+                if language_matches_target(detected, target_lang) {
+                    pb.finish_and_clear();
+                    println!("Source language is already '{}' — skipping (nothing to translate).", detected);
+                    fs::remove_file(&cache_path).ok();
+                    return Ok(TranslationOutcome::SourceIsTarget);
+                }
+            }
+        }
 
         current_idx = end_idx;
         pb.set_position(current_idx as u64);
     }
 
     pb.finish_with_message("Translation completed!");
+
+    // Capture which provider/model finished the file (the last active one).
+    let used_provider = chain[active].0.clone();
+    let used_model = chain[active].1.model.clone();
 
     // Spec 6.2: Determine Final Output Path based on Output Mode and Language Votes
     let detected_source = language_votes.into_iter().max_by_key(|(_, v)| *v).map(|(k, _)| k);
@@ -304,7 +390,7 @@ pub async fn translate_srt(
         find_unique_filename(path)
     };
 
-    let final_srt = SrtFile { blocks: final_blocks };
+    let final_srt = SrtFile { blocks: final_blocks, encoding: source_encoding };
     final_srt.save(&final_output_path)?;
     
     // Spec 6.3: Cleanup cache file after a successful save
@@ -312,7 +398,11 @@ pub async fn translate_srt(
     
     println!("Saved to: {:?}", final_output_path);
 
-    Ok(detected_source)
+    Ok(TranslationOutcome::Completed(CompletionInfo {
+        detected_source,
+        provider_nick: Some(used_provider),
+        model: Some(used_model),
+    }))
 }
 
 /// Spec 6.3: Standalone Mode rule: Do not overwrite existing files, auto-increment instead.

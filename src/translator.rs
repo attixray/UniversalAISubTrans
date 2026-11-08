@@ -8,9 +8,54 @@ use reqwest::Client;
 use std::fs;
 
 use crate::config::{AppConfig, ApiConfig};
-use crate::srt::{SrtFile, SrtEncoding, SubtitleBlock, parse_response};
+use crate::srt::{SrtFile, SrtEncoding, SubtitleBlock, parse_response, to_wire, from_wire};
+use crate::align::{self, Misalignment};
 use crate::lang;
 use crate::llm;
+
+/// Appended to every provider's TranslationPrompt, so the cue-format contract
+/// holds even with older settings files whose prompt invited multi-line output.
+const FORMAT_RULES: &str = "\
+Each [[ID]] line is exactly one subtitle. A line break inside a subtitle is written as <br>.
+Return exactly one [[ID]] line for every ID under the subtitles to translate, in the same order.
+Never split one subtitle into several IDs and never merge several subtitles into one ID, even if a sentence continues in the next subtitle.
+Keep every <br> where it belongs in the translation, and keep formatting tags such as <i>...</i> as they are.";
+
+/// Re-check a complete batch against its source for a cue shift. Context cues
+/// (already accepted) are included so a shift right at the batch start is
+/// visible too. Returns the problem and the affected cue ID range.
+fn check_batch(
+    srt_file: &SrtFile,
+    processed_map: &HashMap<usize, String>,
+    context_start: usize,
+    current_idx: usize,
+    end_idx: usize,
+) -> Option<(Misalignment, usize, usize)> {
+    let mut src: Vec<&str> = Vec::new();
+    let mut trn: Vec<&str> = Vec::new();
+    let mut first = context_start;
+    for i in context_start..end_idx {
+        let block = &srt_file.blocks[i];
+        match processed_map.get(&block.id) {
+            Some(t) => {
+                src.push(&block.text);
+                trn.push(t);
+            }
+            // A context cue without a translation (e.g. a resumed run): start
+            // the check after it instead of comparing against a gap.
+            None if i < current_idx => {
+                src.clear();
+                trn.clear();
+                first = i + 1;
+            }
+            None => return None,
+        }
+    }
+    let m = align::find_misalignment(&src, &trn, current_idx - first)?;
+    let a = srt_file.blocks[first + m.start].id;
+    let b = srt_file.blocks[first + m.end - 1].id;
+    Some((m, a, b))
+}
 
 /// Look up a provider's config entry by nickname (no key required).
 fn find_provider_cfg<'a>(config: &'a AppConfig, nick: &str) -> Result<&'a ApiConfig> {
@@ -199,13 +244,13 @@ pub async fn translate_srt(
             user_content.push_str("--- PREVIOUS CONTEXT (DO NOT TRANSLATE) ---\n");
             for i in context_start..current_idx {
                 let block = &srt_file.blocks[i];
-                user_content.push_str(&format!("[[{}]] {}\n\n", block.id, block.text));
+                user_content.push_str(&format!("[[{}]] {}\n", block.id, to_wire(&block.text)));
             }
             user_content.push_str("--- NEW SUBTITLES TO TRANSLATE ---\n");
         }
         for i in current_idx..end_idx {
             let block = &srt_file.blocks[i];
-            user_content.push_str(&format!("[[{}]] {}\n\n", block.id, block.text));
+            user_content.push_str(&format!("[[{}]] {}\n", block.id, to_wire(&block.text)));
         }
 
         // Spec 7.1: Resolve Target Language for prompt injection
@@ -215,6 +260,8 @@ pub async fn translate_srt(
         // the last successful one when sticky), each with its own retry budget.
         let start_provider = if sticky { active } else { 0 };
         let mut success = false;
+        // Best complete-but-shifted attempt, kept in case no retry does better.
+        let mut best_shifted: Option<(Misalignment, usize, usize, HashMap<usize, String>)> = None;
 
         'providers: for p in start_provider..chain.len() {
             let nick = &chain[p].0;
@@ -222,9 +269,14 @@ pub async fn translate_srt(
             let pkey: &String = chain[p].2;
 
             // Spec 3.3: Construct prompt using THIS provider's template.
-            let system_prompt = pcfg.translation_prompt
-                .replace("{TargetLanguage}", &target_lang_name)
-                .replace("{GlossaryPrompt}", "");
+            let system_prompt = format!(
+                "{}\n{}",
+                pcfg.translation_prompt
+                    .replace("{TargetLanguage}", &target_lang_name)
+                    .replace("{GlossaryPrompt}", "")
+                    .trim_end(),
+                FORMAT_RULES
+            );
 
             let max_retries = pcfg.translation_max_retries.unwrap_or(3).max(1);
             let retry_delay = pcfg.translation_retry_delay.unwrap_or(5000);
@@ -247,7 +299,7 @@ pub async fn translate_srt(
                         for i in current_idx..end_idx {
                             let block_id = srt_file.blocks[i].id;
                             if let Some(translated_text) = batch_map.remove(&block_id) {
-                                processed_map.insert(block_id, translated_text);
+                                processed_map.insert(block_id, from_wire(&translated_text));
                             }
                         }
 
@@ -257,7 +309,26 @@ pub async fn translate_srt(
                             .filter(|i| !processed_map.contains_key(&srt_file.blocks[*i].id))
                             .count();
 
+                        // All IDs present is not enough: a split/merged cue shifts
+                        // every later translation onto the wrong ID. Reject and retry.
                         if missing == 0 {
+                            if let Some((m, a, b)) = check_batch(&srt_file, &processed_map, context_start, current_idx, end_idx) {
+                                println!(
+                                    "Batch {}-{}: translations look shifted against their cues around #{}-#{} (via '{}', attempt {}/{}); retrying...",
+                                    current_idx, end_idx, a, b, nick, attempt + 1, max_retries
+                                );
+                                let attempt_map: HashMap<usize, String> = (current_idx..end_idx)
+                                    .filter_map(|i| {
+                                        let id = srt_file.blocks[i].id;
+                                        processed_map.remove(&id).map(|t| (id, t))
+                                    })
+                                    .collect();
+                                if best_shifted.as_ref().is_none_or(|(bm, ..)| m.bad_windows < bm.bad_windows) {
+                                    best_shifted = Some((m, a, b, attempt_map));
+                                }
+                                attempt += 1;
+                                continue;
+                            }
                             if active != p {
                                 println!("Batch {}-{}: using fallback provider '{}'.", current_idx, end_idx, nick);
                                 active = p;
@@ -282,6 +353,19 @@ pub async fn translate_srt(
             // This provider is exhausted; announce the switch if another remains.
             if p + 1 < chain.len() {
                 println!("Provider '{}' exhausted after {} attempts; falling back to '{}'...", nick, max_retries, chain[p + 1].0);
+            }
+        }
+
+        // Every attempt came back complete but shifted: keep the least-shifted
+        // one rather than failing the whole file, and say where to look.
+        if !success {
+            if let Some((_, a, b, attempt_map)) = best_shifted.take() {
+                println!(
+                    "Warning: batch {}-{} still looked shifted after all retries; kept the best attempt. Check cues #{}-#{} in the output.",
+                    current_idx, end_idx, a, b
+                );
+                processed_map.extend(attempt_map);
+                success = true;
             }
         }
 

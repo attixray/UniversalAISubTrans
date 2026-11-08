@@ -120,6 +120,33 @@ impl SrtFile {
     }
 }
 
+/// Marker that stands in for a line break inside one subtitle while it is sent
+/// to the model. Every cue then sits on a single `[[ID]] ...` line, so the
+/// model has no unlabelled second line it could mistake for the next cue.
+pub const WIRE_BREAK: &str = "<br>";
+
+/// Cue text -> single-line form sent to the model.
+pub fn to_wire(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(WIRE_BREAK)
+}
+
+/// Model output for one cue -> cue text. Accepts `<br>`, `<br/>`, `<br />` in
+/// any case and with surrounding spaces; real newlines the model chose to use
+/// are kept as they are.
+pub fn from_wire(text: &str) -> String {
+    let re = Regex::new(r"(?i)\s*<br\s*/?>\s*").unwrap();
+    re.replace_all(text.trim(), "\n")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn parse_response(response: &str) -> HashMap<usize, String> {
     // Removed unused 're' variable here
     
@@ -161,6 +188,17 @@ mod tests {
         assert_eq!(map.get(&10).unwrap(), "Hello world");
         assert_eq!(map.get(&11).unwrap(), "This is a \nmultiline text.");
         assert_eq!(map.get(&12).unwrap(), "#Ending");
+    }
+
+    #[test]
+    fn test_wire_roundtrip() {
+        let cue = "And tomorrow, when you're ready,\nyou'll remember.";
+        let wire = to_wire(cue);
+        assert_eq!(wire, "And tomorrow, when you're ready,<br>you'll remember.");
+        assert!(!wire.contains('\n'));
+        assert_eq!(from_wire(&wire), cue);
+        assert_eq!(from_wire("<i>Egy</i> <BR/> kettő <br /> három"), "<i>Egy</i>\nkettő\nhárom");
+        assert_eq!(from_wire("Csak egy sor."), "Csak egy sor.");
     }
 
     fn sample_srt(path: &Path, bytes: Vec<u8>) {

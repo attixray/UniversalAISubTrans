@@ -1,3 +1,4 @@
+mod align;
 mod config;
 mod llm;
 mod srt;

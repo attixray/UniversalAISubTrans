@@ -60,7 +60,7 @@ You are a professional subtitler.
 Translate the following subtitles to {TargetLanguage}.
 {GlossaryPrompt}
 Output format: [[ID]] Translated Text.
-Multiline texts can be translated and returned in multiple lines accordingly.
+Line breaks inside a subtitle are marked <br>; keep them in the translation.
 The first line should be the: [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: [[99999999]] Korean)
 '''
 
@@ -73,7 +73,7 @@ Nicks = ["geminilite", "geminilite1"]
 Provider = "Gemini"
 Endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent"
 Model = "gemini-3.1-flash-lite"
-BatchSize = 200
+BatchSize = 100
 WindowOverlap = 10
 # Free tier ~15 requests/min -> ~4500ms keeps a safe margin
 RateLimitDelay = 4500
@@ -100,7 +100,7 @@ You are a professional subtitler.
 Translate the following subtitles to {TargetLanguage}.
 {GlossaryPrompt}
 Output format: [[ID]] Translated Text.
-Multiline texts can be translated and returned in multiple lines accordingly.
+Line breaks inside a subtitle are marked <br>; keep them in the translation.
 The first line should be the: [[99999999]] LANGUAGE (the English name of the SOURCE (not the target!) language) (e.g.: [[99999999]] Korean)
 '''
 
